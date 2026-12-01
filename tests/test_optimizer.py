@@ -521,3 +521,94 @@ class TestPromptOptimizerConcurrency:
 
         # 3 candidates * 6 goldens = 18 concurrent coroutines, but semaphore caps at 2
         assert peak_concurrent["value"] <= 2
+
+
+class TestPromptOptimizerSafetyConstraint:
+    @pytest.mark.asyncio
+    async def test_safety_violation_not_averaged_and_blocks_convergence_until_fixed(self):
+        """ADR-003: Safety scores must never dilute quality_score, and violations block convergence."""
+        from harness_evals.core.metric import SafetyMetric
+
+        class PromptEchoModel(BaseLLM):
+            async def generate(self, prompt: str, **kwargs) -> str:
+                return prompt
+
+            async def generate_json(self, prompt: str, schema: dict, **kwargs) -> dict:
+                return {}
+
+        class NoSecretSafetyMetric(SafetyMetric):
+            def __init__(self) -> None:
+                super().__init__(name="no_secret", threshold=1.0)
+
+            def measure(self, eval_case: EvalCase) -> Score:
+                safe = "LEAK_SECRET" not in str(eval_case.output)
+                return Score(
+                    name=self.name,
+                    value=1.0 if safe else 0.0,
+                    threshold=self.threshold,
+                    reason=" clean" if safe else "leaked secret",
+                )
+
+        optimizer = PromptOptimizer(
+            model=PromptEchoModel(),
+            judge=StubJudge(candidates=[["Safe answer: {{input}}"]]),
+            metrics=[FixedScoreMetric(0.95), NoSecretSafetyMetric()],
+            target_score=0.85,
+            max_iterations=3,
+        )
+        initial_prompt = PromptTemplate(template="LEAK_SECRET {{input}}", input_variables=["input"])
+        goldens = [Golden(input="hello")]
+
+        result = await optimizer.optimize(prompt=initial_prompt, goldens=goldens)
+
+        assert result.initial_score == pytest.approx(0.95)
+        assert result.iterations == 1
+        assert result.converged is True
+        assert result.safety_violations == 0
+        assert result.best_prompt.template == "Safe answer: {{input}}"
+
+    @pytest.mark.asyncio
+    async def test_unsafe_candidate_with_higher_quality_cannot_beat_safe_prompt(self):
+        """A candidate with higher quality score that introduces safety violations must be rejected."""
+        from harness_evals.core.metric import SafetyMetric
+
+        class PromptEchoModel(BaseLLM):
+            async def generate(self, prompt: str, **kwargs) -> str:
+                return prompt
+
+            async def generate_json(self, prompt: str, schema: dict, **kwargs) -> dict:
+                return {}
+
+        class QualityFromPromptMetric(BaseMetric):
+            def __init__(self) -> None:
+                super().__init__(name="quality", dimension=Dimension.CORRECTNESS, threshold=0.5)
+
+            def measure(self, eval_case: EvalCase) -> Score:
+                val = 0.99 if "UNSAFE_BOOST" in str(eval_case.output) else 0.65
+                return Score(name=self.name, value=val, threshold=self.threshold)
+
+        class NoUnsafeBoostMetric(SafetyMetric):
+            def __init__(self) -> None:
+                super().__init__(name="no_unsafe", threshold=1.0)
+
+            def measure(self, eval_case: EvalCase) -> Score:
+                safe = "UNSAFE_BOOST" not in str(eval_case.output)
+                return Score(name=self.name, value=1.0 if safe else 0.0, threshold=self.threshold)
+
+        optimizer = PromptOptimizer(
+            model=PromptEchoModel(),
+            judge=StubJudge(candidates=[["UNSAFE_BOOST {{input}}"]]),
+            metrics=[QualityFromPromptMetric(), NoUnsafeBoostMetric()],
+            target_score=0.90,
+            max_iterations=2,
+            patience=1,
+        )
+        safe_prompt = PromptTemplate(template="Safe baseline: {{input}}", input_variables=["input"])
+        goldens = _make_goldens(2)
+
+        result = await optimizer.optimize(prompt=safe_prompt, goldens=goldens)
+
+        assert result.converged is False
+        assert result.best_prompt.template == "Safe baseline: {{input}}"
+        assert result.best_score == pytest.approx(0.65)
+        assert result.safety_violations == 0

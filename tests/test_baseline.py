@@ -297,6 +297,67 @@ class TestCompareToBaseline:
         assert not result.has_regressions
         assert len(result.unchanged) == 1
 
+    def test_per_golden_offsetting_flips_caught_despite_unchanged_mean(self):
+        """If case A flips PASS->FAIL and case B flips FAIL->PASS, mean is 0.5->0.5,
+        but per-golden tracking catches the regression on case A.
+        """
+        baseline = {
+            "exact_match": [
+                Score(name="exact_match", value=1.0, threshold=0.8, metadata={"golden_id": "case-a"}),
+                Score(name="exact_match", value=0.0, threshold=0.8, metadata={"golden_id": "case-b"}),
+            ]
+        }
+        current = {
+            "exact_match": [
+                Score(name="exact_match", value=0.0, threshold=0.8, metadata={"golden_id": "case-a"}),
+                Score(name="exact_match", value=1.0, threshold=0.8, metadata={"golden_id": "case-b"}),
+            ]
+        }
+        result = compare_to_baseline(current, baseline, tolerance=0.05)
+
+        assert len(result.unchanged) == 1  # aggregate mean 0.5 -> 0.5
+        assert len(result.case_regressions) == 1
+        assert result.case_regressions[0].golden_id == "case-a"
+        assert len(result.case_improvements) == 1
+        assert result.case_improvements[0].golden_id == "case-b"
+        assert result.has_regressions is True
+        assert "exact_match[case-a]" in result.summary()
+
+        relaxed = compare_to_baseline(current, baseline, tolerance=0.05, gate_case_regressions=False)
+        assert len(relaxed.case_regressions) == 1
+        assert relaxed.has_regressions is False
+
+    def test_to_markdown_renders_metric_table_and_case_flips(self):
+        baseline = {
+            "exact_match": [
+                Score(name="exact_match", value=1.0, threshold=0.8, metadata={"golden_id": "auth-login"}),
+            ]
+        }
+        current = {
+            "exact_match": [
+                Score(name="exact_match", value=0.0, threshold=0.8, metadata={"golden_id": "auth-login"}),
+            ]
+        }
+        md = compare_to_baseline(current, baseline, tolerance=0.05).to_markdown()
+        assert "| `exact_match` |" in md
+        assert "`auth-login`" in md
+        assert "Regression" in md
+
+    @pytest.mark.asyncio
+    async def test_evaluate_dataset_stamps_golden_id_onto_scores_for_baseline_tracking(self):
+        from harness_evals.core.eval_case import EvalCase
+        from harness_evals.core.golden import Golden
+        from harness_evals.core.runner import evaluate_dataset
+        from harness_evals.metrics.deterministic.exact_match import ExactMatchMetric
+
+        goldens = [Golden(id="g-001", input="2+2", expected="4")]
+
+        async def agent(g: Golden) -> EvalCase:
+            return EvalCase.from_golden(g, output="4")
+
+        scores = await evaluate_dataset(goldens, agent, metrics=[ExactMatchMetric()])
+        assert scores[0][0].metadata["golden_id"] == "g-001"
+
 
 # ---------------------------------------------------------------------------
 # BaselineResult

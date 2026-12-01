@@ -198,6 +198,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         gate_against_baseline,
         run_config,
         scores_to_baseline_dict,
+        validate_config,
     )
     from harness_evals.config.schema import load_config
     from harness_evals.datasets.filter import (
@@ -226,6 +227,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cfg.golden_tags = intersect_golden_tag_filters(cfg.golden_tags, cli_golden_tags)
 
     if args.validate:
+        validation_errors = validate_config(cfg)
+        if validation_errors:
+            print(f"Config validation failed for {cfg.name!r}:", file=sys.stderr)
+            for err in validation_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 2
         detail = f"{len(cfg.metrics)} metrics"
         if cfg.golden_ids:
             detail += f", golden_ids={','.join(cfg.golden_ids)}"

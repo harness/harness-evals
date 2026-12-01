@@ -105,6 +105,74 @@ class TestCmdRun:
         captured = capsys.readouterr()
         assert "Config valid" in captured.err
 
+    def test_run_validate_catches_unknown_metric_kind(self, tmp_path, capsys) -> None:
+        config_path = _write_config(tmp_path)
+        cfg_file = tmp_path / "eval.yaml"
+        cfg_file.write_text(cfg_file.read_text(encoding="utf-8").replace("exact_match", "not_a_real_metric"))
+
+        exit_code = main(["run", config_path, "--validate"])
+        assert exit_code == 2
+        assert "not_a_real_metric" in capsys.readouterr().err
+
+    def test_run_validate_catches_missing_judge_llm_for_http_target(self, tmp_path, capsys) -> None:
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "hi", "expected": "hello"}\n')
+        cfg_path = tmp_path / "http-judge.yaml"
+        cfg_path.write_text(
+            "name: missing-judge\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: http\n"
+            "  url: http://localhost:8080/run\n"
+            "metrics:\n"
+            "  - geval\n"
+        )
+
+        exit_code = main(["run", str(cfg_path), "--validate"])
+        assert exit_code == 2
+        assert "judge_llm" in capsys.readouterr().err
+
+    def test_run_validate_catches_reliability_metric_without_repeat(self, tmp_path, capsys) -> None:
+        config_path = _write_config(tmp_path)
+        cfg_file = tmp_path / "eval.yaml"
+        cfg_file.write_text(cfg_file.read_text(encoding="utf-8").replace("exact_match", "outcome_consistency"))
+
+        exit_code = main(["run", config_path, "--validate"])
+        assert exit_code == 2
+        assert "repeat" in capsys.readouterr().err
+
+    def test_run_validate_catches_missing_expected_field_in_local_dataset(self, tmp_path, capsys) -> None:
+        config_path = _write_config(tmp_path, goldens_content='{"input": "hi without expected"}\n')
+
+        exit_code = main(["run", config_path, "--validate"])
+        assert exit_code == 2
+        err = capsys.readouterr().err
+        assert "exact_match" in err
+        assert "expected" in err
+
+    def test_run_validate_catches_invalid_metric_contract_options(self, tmp_path, capsys) -> None:
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "hi", "expected": "hello"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        cfg_path = tmp_path / "bad-opts.yaml"
+        cfg_path.write_text(
+            "name: bad-opts\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: prompt\n"
+            f"  prompt: {prompt_path}\n"
+            "  model: {provider: openai, name: gpt-4o}\n"
+            "metrics:\n"
+            "  - kind: tool_correctness\n"
+            "    params:\n"
+            "      mode: not_a_valid_mode\n"
+        )
+
+        exit_code = main(["run", str(cfg_path), "--validate"])
+        assert exit_code == 2
+        assert "tool_correctness" in capsys.readouterr().err
+
     def test_run_result_file_overrides_json_sink_path(self, tmp_path) -> None:
         dataset_path = tmp_path / "goldens.jsonl"
         dataset_path.write_text('{"input": "hi", "expected": "hello"}\n')

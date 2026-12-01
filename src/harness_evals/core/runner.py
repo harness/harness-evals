@@ -5,6 +5,7 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from harness_evals.core.eval_case import EvalCase
@@ -14,18 +15,22 @@ from harness_evals.core.score import Score
 from harness_evals.core.sink import BaseSink
 from harness_evals.llm.usage import TokenUsage, collect_token_usage
 from harness_evals.logging_config import compact_json, truncate_repr
-from harness_evals.summary import ScoreSummary, summarize
+from harness_evals.summary import SAFETY_DIMENSION, ScoreSummary, dimension_of, is_metric_error, summarize
 
 if TYPE_CHECKING:
     from harness_evals.conversation.golden import ConversationGolden
     from harness_evals.llm.base import BaseLLM
 
 
-def _enrich_score(score: Score, metric: BaseMetric) -> None:
-    """Attach metric metadata (dimension) to score for downstream sinks."""
+def _enrich_score(score: Score, metric: BaseMetric, eval_case: EvalCase | None = None) -> None:
+    """Attach metric metadata (dimension and optional golden_id) to score for downstream sinks/baselines."""
     if score.metadata is None:
         score.metadata = {}
     score.metadata.setdefault("dimension", metric.dimension.value)
+    if eval_case is not None:
+        golden_id = eval_case.meta("golden_id")
+        if isinstance(golden_id, str) and golden_id:
+            score.metadata.setdefault("golden_id", golden_id)
 
 
 def _attach_usage(score: Score, usage: TokenUsage) -> None:
@@ -100,7 +105,7 @@ def evaluate(
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if score is not None:
             score.scoring_duration_ms = elapsed_ms
-            _enrich_score(score, metric)
+            _enrich_score(score, metric, eval_case)
             _attach_usage(score, usage)
             scores.append(score)
 
@@ -185,7 +190,7 @@ async def a_evaluate(
             score = result
         if score is not None:
             score.scoring_duration_ms = elapsed_ms
-            _enrich_score(score, metric)
+            _enrich_score(score, metric, eval_case)
             _attach_usage(score, usage)
             scores.append(score)
 
@@ -271,8 +276,40 @@ def evaluate_batch_metrics(
                 reason=f"Metric raised: {e}",
                 metadata={"metric_error": True},
             )
+        _enrich_score(score, metric)
         scores.append(score)
     return scores
+
+
+def _partition_dataset_metrics(metrics: list[BaseMetric]) -> tuple[list[BaseMetric], list[BaseMetric]]:
+    """Split metrics into per-case metrics and dataset-wide metrics (overriding ``measure_dataset``)."""
+    case_metrics: list[BaseMetric] = []
+    dataset_metrics: list[BaseMetric] = []
+    for m in metrics:
+        if type(m).measure_dataset is not BaseMetric.measure_dataset:
+            dataset_metrics.append(m)
+        else:
+            case_metrics.append(m)
+    return case_metrics, dataset_metrics
+
+
+def _derive_case_outcomes(cases: list[EvalCase], scored: list[list[Score]]) -> list[bool]:
+    """Derive binary pass/fail outcomes per case for ``measure_dataset`` metrics."""
+    outcomes: list[bool] = []
+    for case, case_scores in zip(cases, scored, strict=True):
+        explicit = case.meta("passed")
+        if isinstance(explicit, bool):
+            outcomes.append(explicit)
+            continue
+        valid = [s for s in case_scores if not is_metric_error(s)]
+        quality = [s for s in valid if dimension_of(s) != SAFETY_DIMENSION]
+        if quality:
+            outcomes.append(all(s.passed for s in quality))
+        elif valid:
+            outcomes.append(all(s.passed for s in valid))
+        else:
+            outcomes.append(False)
+    return outcomes
 
 
 _runner_logger = logging.getLogger(__name__)
@@ -308,19 +345,23 @@ async def _evaluate_dataset_single(
     *,
     concurrency: int | None = None,
     judge_semaphore: asyncio.Semaphore | None = None,
+    repeat: int = 1,
     on_result: OnResult | None = None,
     on_progress: OnProgress | None = None,
 ) -> list[list[Score]]:
     """Internal helper: evaluate a list of single-turn Golden instances.
 
     Pipelines target invocation directly into scoring — no barrier between
-    the two phases. A semaphore gates concurrent agent calls.
+    the two phases unless dataset-wide metrics are present. A semaphore gates
+    concurrent agent calls.
 
     Pass ``concurrency=None`` for unlimited parallelism (no semaphore).
     """
     total = len(goldens)
+    case_metrics, dataset_metrics = _partition_dataset_metrics(metrics)
+    stream_sinks = bool(sinks and not dataset_metrics)
     sem: asyncio.Semaphore | None = asyncio.Semaphore(concurrency) if concurrency is not None else None
-    sink_queue: asyncio.Queue[tuple[int, list[Score], EvalCase] | None] = asyncio.Queue() if sinks else None  # type: ignore[assignment]
+    sink_queue: asyncio.Queue[tuple[int, list[Score], EvalCase] | None] = asyncio.Queue() if stream_sinks else None  # type: ignore[assignment]
 
     async def _sink_writer() -> None:
         """Background task that drains sink writes off the hot path.
@@ -347,25 +388,31 @@ async def _evaluate_dataset_single(
                     _runner_logger.exception("Sink write failed for eval_case input=%s", buf_case.input)
                 next_idx += 1
 
-    async def _run_and_score(idx: int, golden: Golden) -> list[Score]:
-        label = truncate_repr(golden.input, max_len=72)
-        try:
-            if sem is not None:
-                async with sem:
-                    if on_progress is not None:
-                        await _invoke_callback(on_progress, idx, total, "running", label)
-                    eval_case = await agent_fn(golden)
-            else:
+    async def _invoke_once(idx: int, golden: Golden, label: str) -> EvalCase:
+        if sem is not None:
+            async with sem:
                 if on_progress is not None:
                     await _invoke_callback(on_progress, idx, total, "running", label)
-                eval_case = await agent_fn(golden)
+                return await agent_fn(golden)
+        if on_progress is not None:
+            await _invoke_callback(on_progress, idx, total, "running", label)
+        return await agent_fn(golden)
+
+    async def _run_and_score(idx: int, golden: Golden) -> tuple[EvalCase, list[Score]]:
+        label = truncate_repr(golden.input, max_len=72)
+        try:
+            if repeat == 1:
+                eval_case = await _invoke_once(idx, golden, label)
+            else:
+                run_cases = list(await asyncio.gather(*[_invoke_once(idx, golden, label) for _ in range(repeat)]))
+                eval_case = replace(run_cases[0], runs=run_cases)
         except Exception as exc:
             # Target failure isolation: a raising agent_fn must not abort the
             # whole dataset. Emit failed scores for this item and continue.
             _runner_logger.exception("agent_fn raised for golden input=%s", golden.input)
             eval_case = EvalCase.from_golden(golden, output="")
             scores = []
-            for metric in metrics:
+            for metric in case_metrics:
                 score = Score(
                     name=metric.name,
                     value=0.0,
@@ -373,13 +420,13 @@ async def _evaluate_dataset_single(
                     reason=f"Target (agent_fn) raised: {exc}",
                     metadata={"target_error": True},
                 )
-                _enrich_score(score, metric)
+                _enrich_score(score, metric, eval_case)
                 scores.append(score)
             target_error = True
         else:
             if on_progress is not None:
                 await _invoke_callback(on_progress, idx, total, "scoring", label)
-            scores = await a_evaluate(eval_case, metrics, _judge_semaphore=judge_semaphore)
+            scores = await a_evaluate(eval_case, case_metrics, _judge_semaphore=judge_semaphore)
             target_error = False
         metric_names = ", ".join(score.name for score in scores)
         target_error_suffix = " target_error=True" if target_error else ""
@@ -396,18 +443,32 @@ async def _evaluate_dataset_single(
             await _invoke_callback(on_result, idx, total, eval_case, scores)
         if sink_queue is not None:
             await sink_queue.put((idx, scores, eval_case))
-        return scores
+        return eval_case, scores
 
     sink_task: asyncio.Task | None = None
     if sink_queue is not None:
         sink_task = asyncio.create_task(_sink_writer())
 
-    scored = list(await asyncio.gather(*[_run_and_score(i, g) for i, g in enumerate(goldens)]))
+    paired = list(await asyncio.gather(*[_run_and_score(i, g) for i, g in enumerate(goldens)]))
+    eval_cases = [item[0] for item in paired]
+    scored = [item[1] for item in paired]
+
+    if dataset_metrics and eval_cases:
+        outcomes = _derive_case_outcomes(eval_cases, scored)
+        batch_scores = evaluate_batch_metrics(eval_cases, outcomes, dataset_metrics)
+        scored[-1].extend(batch_scores)
 
     if sink_queue is not None:
         await sink_queue.put(None)
         assert sink_task is not None
         await sink_task
+    elif sinks:
+        for eval_case, scores in zip(eval_cases, scored, strict=True):
+            try:
+                for s in sinks:
+                    s.write(scores, eval_case)
+            except Exception:
+                _runner_logger.exception("Sink write failed for eval_case input=%s", eval_case.input)
 
     _finalize_sinks(sinks)
     return scored
@@ -421,6 +482,7 @@ async def _evaluate_dataset_conversation(
     *,
     concurrency: int | None = None,
     judge_semaphore: asyncio.Semaphore | None = None,
+    repeat: int = 1,
     simulator_llm: BaseLLM | None = None,
     on_result: OnResult | None = None,
     on_progress: OnProgress | None = None,
@@ -445,8 +507,10 @@ async def _evaluate_dataset_conversation(
         plain_text_followup_resolvers=plain_text_followup_resolvers,
     )
     total = len(goldens)
+    case_metrics, dataset_metrics = _partition_dataset_metrics(metrics)
+    stream_sinks = bool(sinks and not dataset_metrics)
     sem = asyncio.Semaphore(max_concurrent)
-    sink_queue: asyncio.Queue[tuple[int, list[Score], EvalCase] | None] = asyncio.Queue() if sinks else None  # type: ignore[assignment]
+    sink_queue: asyncio.Queue[tuple[int, list[Score], EvalCase] | None] = asyncio.Queue() if stream_sinks else None  # type: ignore[assignment]
 
     async def _sink_writer() -> None:
         assert sink_queue is not None
@@ -473,7 +537,11 @@ async def _evaluate_dataset_conversation(
             try:
                 if on_progress is not None:
                     await _invoke_callback(on_progress, idx, total, "running", label)
-                eval_case = await simulator.simulate(golden, agent_fn)
+                if repeat == 1:
+                    eval_case = await simulator.simulate(golden, agent_fn)
+                else:
+                    run_cases = [await simulator.simulate(golden, agent_fn) for _ in range(repeat)]
+                    eval_case = replace(run_cases[0], runs=run_cases)
             except Exception as exc:
                 _runner_logger.exception("Conversation simulate raised for golden=%s", label)
                 eval_case = EvalCase(
@@ -483,7 +551,7 @@ async def _evaluate_dataset_conversation(
                     metadata={"golden_id": golden.id, "scenario": golden.scenario, "simulate_error": str(exc)},
                 )
                 scores = []
-                for metric in metrics:
+                for metric in case_metrics:
                     score = Score(
                         name=metric.name,
                         value=0.0,
@@ -491,7 +559,7 @@ async def _evaluate_dataset_conversation(
                         reason=f"Conversation simulate raised: {exc}",
                         metadata={"target_error": True},
                     )
-                    _enrich_score(score, metric)
+                    _enrich_score(score, metric, eval_case)
                     scores.append(score)
                 if on_result is not None:
                     await _invoke_callback(on_result, idx, total, eval_case, scores)
@@ -501,7 +569,7 @@ async def _evaluate_dataset_conversation(
 
             if on_progress is not None:
                 await _invoke_callback(on_progress, idx, total, "scoring", label)
-            scores = await a_evaluate(eval_case, metrics, _judge_semaphore=judge_semaphore)
+            scores = await a_evaluate(eval_case, case_metrics, _judge_semaphore=judge_semaphore)
             if on_result is not None:
                 await _invoke_callback(on_result, idx, total, eval_case, scores)
             if sink_queue is not None:
@@ -522,6 +590,11 @@ async def _evaluate_dataset_conversation(
     results.sort(key=lambda item: item[0])
     eval_cases = [item[1] for item in results]
     scored = [item[2] for item in results]
+
+    if dataset_metrics and eval_cases:
+        outcomes = _derive_case_outcomes(eval_cases, scored)
+        batch_scores = evaluate_batch_metrics(eval_cases, outcomes, dataset_metrics)
+        scored[-1].extend(batch_scores)
 
     for idx, (golden, eval_case, scores) in enumerate(zip(goldens, eval_cases, scored, strict=True)):
         golden_id = getattr(golden, "id", None) or truncate_repr(golden.scenario)
@@ -570,6 +643,7 @@ async def evaluate_dataset(
     *,
     concurrency: int | None = None,
     judge_concurrency: int | None = None,
+    repeat: int = 1,
     simulator_llm: BaseLLM | None = None,
     on_result: OnResult | None = None,
     on_progress: OnProgress | None = None,
@@ -628,6 +702,8 @@ async def evaluate_dataset(
         raise ValueError(f"concurrency must be >= 1, got {concurrency}")
     if judge_concurrency is not None and (isinstance(judge_concurrency, bool) or judge_concurrency < 1):
         raise ValueError(f"judge_concurrency must be >= 1, got {judge_concurrency}")
+    if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
+        raise ValueError(f"repeat must be an integer >= 1, got {repeat!r}")
 
     if not goldens:
         return []
@@ -662,6 +738,7 @@ async def evaluate_dataset(
             sinks,
             concurrency=concurrency,
             judge_semaphore=judge_sem,
+            repeat=repeat,
             simulator_llm=simulator_llm,
             on_result=on_result,
             on_progress=on_progress,
@@ -678,6 +755,7 @@ async def evaluate_dataset(
         sinks,
         concurrency=concurrency,
         judge_semaphore=judge_sem,
+        repeat=repeat,
         on_result=on_result,
         on_progress=on_progress,
     )

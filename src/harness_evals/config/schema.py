@@ -68,6 +68,7 @@ class BaselineSpec:
     path: str = ".harness-evals/baselines"
     tolerance: float = 0.05
     run_id: str | None = None
+    gate_case_regressions: bool = True
 
 
 @dataclass
@@ -87,6 +88,7 @@ class EvalConfig:
     plugins: list[str] = field(default_factory=list)
     concurrency: int | None = None
     judge_concurrency: int | None = None
+    repeat: int | None = None
     golden_ids: list[str] | None = None
     modules: list[str] | None = None
     golden_tags: dict[str, str | list[str]] | None = None
@@ -107,6 +109,7 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
         "plugins",
         "concurrency",
         "judge_concurrency",
+        "repeat",
         "golden_ids",
         "modules",
         "golden_tags",
@@ -188,6 +191,10 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
     ):
         raise HarnessEvalsError("'judge_concurrency' must be an integer >= 1")
 
+    repeat = raw.get("repeat")
+    if repeat is not None and (isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1):
+        raise HarnessEvalsError("'repeat' must be an integer >= 1")
+
     golden_ids = parse_golden_ids(raw["golden_ids"]) if raw.get("golden_ids") is not None else None
     modules = parse_modules(raw["modules"]) if raw.get("modules") is not None else None
     golden_tags = parse_golden_tags(raw["golden_tags"]) if raw.get("golden_tags") is not None else None
@@ -206,6 +213,7 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
         plugins=plugins,
         concurrency=concurrency,
         judge_concurrency=judge_concurrency,
+        repeat=repeat,
         golden_ids=golden_ids,
         modules=modules,
         golden_tags=golden_tags,
@@ -308,9 +316,13 @@ def _parse_conversation(raw: dict, *, judge_llm: ModelSpec | None) -> Conversati
 def _parse_baseline(raw: dict) -> BaselineSpec:
     if not isinstance(raw, dict):
         raise HarnessEvalsError(f"'baseline' must be a dict, got {type(raw).__name__}")
+    gate_cases = raw.get("gate_case_regressions", True)
+    if not isinstance(gate_cases, bool):
+        raise HarnessEvalsError("'baseline.gate_case_regressions' must be a boolean")
     return BaselineSpec(
         store=raw.get("store", "json"),
         path=raw.get("path", ".harness-evals/baselines"),
         tolerance=float(raw.get("tolerance", 0.05)),
         run_id=raw.get("run_id"),
+        gate_case_regressions=gate_cases,
     )

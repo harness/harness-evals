@@ -49,6 +49,15 @@ class TestLoadsConfig:
         cfg = loads_config(_MINIMAL_YAML + "concurrency: 1\n")
         assert cfg.concurrency == 1
 
+    def test_repeat(self) -> None:
+        cfg = loads_config(_MINIMAL_YAML + "repeat: 5\n")
+        assert cfg.repeat == 5
+
+    @pytest.mark.parametrize("value", [0, -1, 1.5, "3", True])
+    def test_invalid_repeat(self, value) -> None:
+        with pytest.raises(HarnessEvalsError, match="repeat"):
+            loads_config(_MINIMAL_YAML + f"repeat: {value!r}\n")
+
     def test_judge_concurrency_embedding_and_decision_provider(self) -> None:
         cfg = loads_config(
             _MINIMAL_YAML

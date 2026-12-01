@@ -417,6 +417,169 @@ def apply_html_report_file(cfg: EvalConfig, path: str) -> None:
         cfg.sinks.append(SinkSpec(type="html", params={"path": path, "title": cfg.name}))
 
 
+_KNOWN_BUILTIN_SINKS = frozenset({"stdout", "json", "csv", "junit", "html", "otlp", "langfuse"})
+_AUTHORED_GOLDEN_INPUTS = {
+    "expected": "expected",
+    "expected_tools": "expected_tools",
+    "expected_tool_calls": "expected_tool_calls",
+}
+
+
+def validate_config(cfg: EvalConfig) -> list[str]:
+    """Statically validate *cfg* contracts, provider wiring, and local dataset fields without live API calls."""
+    from pathlib import Path
+
+    from harness_evals.core.metric import MetricInput, ReliabilityMetric
+    from harness_evals.datasets.filter import (
+        filter_goldens_by_ids,
+        filter_goldens_by_tags,
+        merge_golden_tag_filter,
+        parse_golden_ids,
+        parse_golden_tags,
+        parse_modules,
+    )
+    from harness_evals.datasets.io import load_dataset
+    from harness_evals.metrics.factory import (
+        _LEGACY_HEURISTIC_OPTIONS,
+        _validate_constructor_options,
+        normalize_metric_config,
+    )
+    from harness_evals.validation.contracts import resolve_metric_contract
+    from harness_evals.validation.types import ReasonCode
+
+    errors: list[str] = []
+    try:
+        load_plugins(cfg.plugins)
+    except Exception as exc:
+        errors.append(f"Plugin load failed: {exc}")
+        return errors
+
+    builtin_registry = _build_registry()
+    full_registry = dict(builtin_registry)
+    full_registry.update(registered_metrics())
+
+    if cfg.judge_llm is not None and cfg.judge_llm.provider not in _LLM_PROVIDERS:
+        errors.append(f"Unknown judge_llm provider {cfg.judge_llm.provider!r}")
+    if cfg.embedding_model is not None and cfg.embedding_model.provider not in _EMBEDDING_PROVIDERS:
+        errors.append(f"Unknown embedding_model provider {cfg.embedding_model.provider!r}")
+    if cfg.decision_provider is not None and cfg.decision_provider.provider not in _DECISION_PROVIDERS:
+        errors.append(f"Unknown decision_provider {cfg.decision_provider.provider!r}")
+
+    for s in cfg.sinks:
+        if s.type not in _KNOWN_BUILTIN_SINKS:
+            try:
+                lookup_sink(s.type)
+            except Exception as exc:
+                errors.append(f"Unknown sink {s.type!r}: {exc}")
+
+    has_llm = cfg.judge_llm is not None or cfg.target.type == "prompt"
+    has_embedding = cfg.embedding_model is not None
+    has_decision = cfg.decision_provider is not None
+    effective_repeat = cfg.repeat or 1
+
+    resolved_metric_classes: list[tuple[MetricSpec, type[BaseMetric], MetricInput | set[MetricInput]]] = []
+    for m in cfg.metrics:
+        cls = full_registry.get(m.kind)
+        if cls is None:
+            errors.append(f"Unknown metric kind {m.kind!r} (valid: {', '.join(sorted(full_registry))})")
+            continue
+
+        sig = inspect.signature(cls.__init__)
+        try:
+            params = _resolve_env_in_params(m.params)
+        except ValueError:
+            params = dict(m.params)
+
+        if m.kind in _LEGACY_HEURISTIC_OPTIONS:
+            params = normalize_metric_config("heuristic", {"options": params}, kind=m.kind)["options"]
+
+        required_inputs = set(cls.eval_inputs.required)
+        if builtin_registry.get(m.kind) is cls:
+            try:
+                _validate_constructor_options(cls, params, reserved={"provider"})
+            except Exception as exc:
+                errors.append(f"Metric {m.kind!r} invalid params: {exc}")
+                continue
+
+            contract = resolve_metric_contract(m.kind, params if params else None)
+            error_reasons = [
+                r for r in contract.reasons if r.severity == "error" and r.code != ReasonCode.UNREVIEWED_CONTRACT
+            ]
+            if error_reasons:
+                msgs = "; ".join(r.message for r in error_reasons)
+                errors.append(f"Metric {m.kind!r} rejected by contract check: {msgs}")
+                continue
+            if contract.reviewed:
+                required_inputs = set(contract.inputs.required)
+
+        if "llm" in sig.parameters and not has_llm:
+            errors.append(
+                f"Metric {m.kind!r} requires an LLM; set 'judge_llm' in your eval config or use a prompt target."
+            )
+        if "embedding" in sig.parameters and not has_embedding:
+            errors.append(f"Metric {m.kind!r} requires an embedding model; set 'embedding_model' in your eval config.")
+        if "provider" in sig.parameters and not has_decision:
+            errors.append(
+                f"Metric {m.kind!r} requires a decision provider; set 'decision_provider' in your eval config."
+            )
+        if issubclass(cls, ReliabilityMetric) and effective_repeat < 2:
+            errors.append(f"Metric {m.kind!r} requires repeated runs; set 'repeat: 2' (or higher) in your eval config.")
+
+        resolved_metric_classes.append((m, cls, required_inputs))
+
+    if cfg.dataset.source == "local":
+        dataset_path = Path(cfg.dataset.id)
+        if not dataset_path.exists():
+            errors.append(f"Local dataset file not found: {dataset_path}")
+            return errors
+        try:
+            if cfg.conversation is not None:
+                from harness_evals.conversation import load_conversation_dataset
+
+                goldens: list[Any] = load_conversation_dataset(str(dataset_path))
+            else:
+                goldens = load_dataset(str(dataset_path))
+
+            golden_ids = parse_golden_ids(cfg.golden_ids) if cfg.golden_ids is not None else None
+            if golden_ids is not None:
+                goldens = filter_goldens_by_ids(goldens, golden_ids)
+            modules = parse_modules(cfg.modules) if cfg.modules is not None else None
+            golden_tags = parse_golden_tags(cfg.golden_tags) if cfg.golden_tags is not None else None
+            tag_filter = merge_golden_tag_filter(modules=modules, golden_tags=golden_tags)
+            if tag_filter is not None:
+                goldens = filter_goldens_by_tags(goldens, tag_filter)
+        except Exception as exc:
+            errors.append(f"Dataset validation failed for {dataset_path}: {exc}")
+            return errors
+
+        if not goldens:
+            errors.append(f"Dataset {dataset_path} produced 0 goldens after filtering.")
+            return errors
+
+        if cfg.conversation is None:
+            for m, cls, required_inputs in resolved_metric_classes:
+                if cls.measure_dataset is not BaseMetric.measure_dataset and len(goldens) < 2:
+                    errors.append(f"Metric {m.kind!r} requires at least 2 dataset goldens, found {len(goldens)}.")
+                for req in required_inputs:
+                    attr = _AUTHORED_GOLDEN_INPUTS.get(req.value)
+                    if attr is not None:
+                        missing = sum(1 for g in goldens if getattr(g, attr, None) is None)
+                        if missing:
+                            errors.append(
+                                f"Metric {m.kind!r} requires authored field {attr!r}, "
+                                f"missing on {missing}/{len(goldens)} golden(s)."
+                            )
+                    elif req == MetricInput.CONTEXT and cfg.target.type == "prompt":
+                        missing_ctx = sum(1 for g in goldens if not getattr(g, "context", None))
+                        if missing_ctx:
+                            errors.append(
+                                f"Metric {m.kind!r} requires 'context', "
+                                f"missing on {missing_ctx}/{len(goldens)} golden(s) for prompt target."
+                            )
+
+    return errors
+
+
 def build_baseline_store(spec: BaselineSpec) -> BaselineStore:
     """Construct a ``BaselineStore`` from a ``BaselineSpec``.
 
@@ -446,13 +609,19 @@ def gate_against_baseline(scores: list[list[Score]], spec: BaselineSpec) -> None
     """Compare current scores against stored baseline.
 
     Raises ``BaselineRegressionError`` if any metric regresses beyond
-    ``spec.tolerance``.
+    ``spec.tolerance`` (or a per-golden case flips ``PASS -> FAIL`` when
+    ``spec.gate_case_regressions`` is True).
     """
 
     store = build_baseline_store(spec)
     baseline = store.load(spec.run_id)
     current = scores_to_baseline_dict(scores)
-    result = compare_to_baseline(current, baseline, tolerance=spec.tolerance)
+    result = compare_to_baseline(
+        current,
+        baseline,
+        tolerance=spec.tolerance,
+        gate_case_regressions=spec.gate_case_regressions,
+    )
     if result.has_regressions:
         raise BaselineRegressionError(result)
 
@@ -591,6 +760,7 @@ async def _run_config_async(
                 sinks=sinks,
                 concurrency=cfg.concurrency,
                 judge_concurrency=cfg.judge_concurrency,
+                repeat=cfg.repeat or 1,
                 simulator_llm=simulator_llm,
                 human_input_simulator=human_input_simulator,
                 elicitation_resume_delay_s=resume_delay,
@@ -607,6 +777,7 @@ async def _run_config_async(
                 sinks=sinks,
                 concurrency=cfg.concurrency,
                 judge_concurrency=cfg.judge_concurrency,
+                repeat=cfg.repeat or 1,
                 on_progress=on_progress,
                 on_result=on_result,
             )

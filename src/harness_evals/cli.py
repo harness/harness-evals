@@ -44,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Write a self-contained HTML report to this path (overrides existing html sink or appends one)",
     )
     run_parser.add_argument(
+        "--judge-cache",
+        action="store_true",
+        help="Enable local SQLite judge LLM response caching (.harness-evals/cache/judge_cache.sqlite)",
+    )
+    run_parser.add_argument(
         "--no-progress",
         action="store_true",
         help="Disable stderr progress lines during eval runs",
@@ -111,6 +116,26 @@ def main(argv: list[str] | None = None) -> int:
     recommend_parser.add_argument("--model", default=None, help="Model name override")
     recommend_parser.add_argument("-o", "--output", default=".", help="Output directory for EvalConfig and goldens")
 
+    # --- curate ---
+    curate_parser = sub.add_parser(
+        "curate",
+        help="Promote JsonSink runs, EvalCase JSONL, or OTel span JSON into regression Goldens",
+    )
+    curate_parser.add_argument("source", help="Input JsonSink JSONL, EvalCase JSONL, or OTel span JSON file")
+    curate_parser.add_argument("-o", "--output", required=True, help="Output .jsonl golden dataset path")
+    curate_parser.add_argument("--only-failed", action="store_true", help="Include only items with failed scores")
+    curate_parser.add_argument("--scrub-pii", action="store_true", help="Redact PII and bearer/API tokens")
+    curate_parser.add_argument(
+        "--conversation",
+        action="store_true",
+        help="Emit ConversationGolden records instead of single-turn Golden records",
+    )
+    curate_parser.add_argument(
+        "--keep-output-as-expected",
+        action="store_true",
+        help="Populate expected from actual output even when --only-failed is set",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command is None:
@@ -128,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_list_metrics()
         if args.command == "discover":
             return _cmd_discover(args)
+        if args.command == "curate":
+            return _cmd_curate(args)
     except HarnessEvalsError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         if args.verbose:
@@ -247,6 +274,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         apply_json_result_file(cfg, args.result_file)
     if args.html:
         apply_html_report_file(cfg, args.html)
+    if args.judge_cache and not cfg.judge_cache:
+        cfg.judge_cache = True
 
     baseline_spec = cfg.baseline if (args.baseline or args.update_baseline) else None
 
@@ -457,6 +486,33 @@ def _cmd_discover(args: argparse.Namespace) -> int:
             found += 1
 
     print(f"\n{found} eval(s) discovered", file=sys.stderr)
+    return 0
+
+
+def _cmd_curate(args: argparse.Namespace) -> int:
+    import json
+
+    from harness_evals.datasets.curate import curate_from_file
+    from harness_evals.datasets.io import save_dataset
+
+    use_output = True if args.keep_output_as_expected else None
+    curated = curate_from_file(
+        args.source,
+        only_failed=args.only_failed,
+        scrub_pii=args.scrub_pii,
+        conversation=args.conversation,
+        use_output_as_expected=use_output,
+    )
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if args.conversation:
+        with out_path.open("w", encoding="utf-8") as f:
+            for item in curated:
+                f.write(json.dumps(item.to_dict(), ensure_ascii=False) + "\n")
+    else:
+        save_dataset(curated, str(out_path))  # type: ignore[arg-type]
+
+    print(f"Curated {len(curated)} golden(s) to {out_path}", file=sys.stderr)
     return 0
 
 

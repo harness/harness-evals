@@ -88,6 +88,7 @@ class EvalConfig:
     plugins: list[str] = field(default_factory=list)
     concurrency: int | None = None
     judge_concurrency: int | None = None
+    judge_cache: bool | str | None = None
     repeat: int | None = None
     golden_ids: list[str] | None = None
     modules: list[str] | None = None
@@ -109,6 +110,7 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
         "plugins",
         "concurrency",
         "judge_concurrency",
+        "judge_cache",
         "repeat",
         "golden_ids",
         "modules",
@@ -191,6 +193,12 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
     ):
         raise HarnessEvalsError("'judge_concurrency' must be an integer >= 1")
 
+    judge_cache = raw.get("judge_cache")
+    if judge_cache is not None and not isinstance(judge_cache, (bool, str)):
+        raise HarnessEvalsError("'judge_cache' must be a boolean or file path string")
+    if isinstance(judge_cache, str) and not judge_cache.strip():
+        raise HarnessEvalsError("'judge_cache' path string must not be empty")
+
     repeat = raw.get("repeat")
     if repeat is not None and (isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1):
         raise HarnessEvalsError("'repeat' must be an integer >= 1")
@@ -213,6 +221,7 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
         plugins=plugins,
         concurrency=concurrency,
         judge_concurrency=judge_concurrency,
+        judge_cache=judge_cache,
         repeat=repeat,
         golden_ids=golden_ids,
         modules=modules,

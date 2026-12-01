@@ -427,6 +427,37 @@ class TestCmdRun:
 
         assert latest_file.read_text(encoding="utf-8") == initial_latest
 
+    def test_curate_command_writes_failed_goldens_jsonl(self, tmp_path) -> None:
+        from harness_evals.core.eval_case import EvalCase
+        from harness_evals.core.score import Score
+        from harness_evals.datasets.io import load_dataset
+        from harness_evals.sinks.json_sink import JsonSink
+
+        sink_file = tmp_path / "run.jsonl"
+        out_goldens = tmp_path / "curated.goldens.jsonl"
+        sink = JsonSink(str(sink_file), include_eval_case=True, omit_messages=True, overwrite=True)
+        sink.write(
+            [Score(name="exact_match", value=1.0, threshold=1.0)],
+            EvalCase(input="ok", output="ok", expected="ok", metadata={"golden_id": "g-pass"}),
+        )
+        sink.write(
+            [Score(name="exact_match", value=0.0, threshold=1.0, reason="mismatch")],
+            EvalCase(
+                input="broken user@example.com",
+                output="wrong",
+                expected="right",
+                metadata={"golden_id": "g-fail"},
+            ),
+        )
+        sink.finalize()
+
+        exit_code = main(["curate", str(sink_file), "-o", str(out_goldens), "--only-failed", "--scrub-pii"])
+        assert exit_code == 0
+        curated = load_dataset(str(out_goldens))
+        assert len(curated) == 1
+        assert curated[0].id == "g-fail"
+        assert "user@example.com" not in str(curated[0].input)
+
 
 # ---------------------------------------------------------------------------
 # list-metrics

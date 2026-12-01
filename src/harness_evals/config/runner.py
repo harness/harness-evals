@@ -819,7 +819,7 @@ def _build_human_input_simulator(spec: ConversationSpec, simulator_llm: BaseLLM 
 
 
 def _resolve_judge_llm(cfg: EvalConfig, target: BaseTarget) -> BaseLLM | None:
-    """Determine the LLM for judge metrics.
+    """Determine the LLM for judge metrics, optionally wrapped in ``CachedLLM``.
 
     Resolution order:
     1. Explicit ``cfg.judge_llm``
@@ -827,12 +827,18 @@ def _resolve_judge_llm(cfg: EvalConfig, target: BaseTarget) -> BaseLLM | None:
     3. ``None`` — builder will raise if a metric actually needs one
     """
 
+    llm: BaseLLM | None = None
     if cfg.judge_llm is not None:
-        return build_llm(cfg.judge_llm)
+        llm = build_llm(cfg.judge_llm)
+    else:
+        from harness_evals.targets.prompt import PromptTarget
 
-    from harness_evals.targets.prompt import PromptTarget
+        if isinstance(target, PromptTarget):
+            llm = target.model
 
-    if isinstance(target, PromptTarget):
-        return target.model
+    if llm is not None and cfg.judge_cache:
+        from harness_evals.llm.cache import DEFAULT_JUDGE_CACHE_PATH, CachedLLM
 
-    return None
+        cache_path = cfg.judge_cache if isinstance(cfg.judge_cache, str) else DEFAULT_JUDGE_CACHE_PATH
+        llm = CachedLLM(llm, cache_path=cache_path)
+    return llm

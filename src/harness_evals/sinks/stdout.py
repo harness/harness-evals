@@ -9,6 +9,7 @@ from harness_evals.summary import (
     format_session_cost,
     format_session_latency,
     format_turn_latency,
+    is_metric_error,
     order_dimensions,
     session_cost_from_case,
     session_latency_from_case,
@@ -48,7 +49,7 @@ class StdoutSink(BaseSink):
         if session_cost is not None:
             print(f"  Session cost: ${session_cost:.6f}")
         for score in scores:
-            status = "PASS" if score.passed else "FAIL"
+            status = "ERROR" if is_metric_error(score) else ("PASS" if score.passed else "FAIL")
             line = f"  [{status}] {score.name}: {score.value:.2f} (threshold={score.threshold})"
             if score.reason:
                 line += f" — {score.reason}"
@@ -65,8 +66,13 @@ class StdoutSink(BaseSink):
         header = f"\n=== Summary: {self._label} ===" if self._label else "\n=== Summary ==="
         print(header)
         for ms in result.by_metric.values():
-            print(f"  {ms.name}: mean={ms.mean:.4f}, pass_rate={ms.pass_rate:.1%} ({ms.passed_count}/{ms.count})")
+            err_suffix = f", errors={ms.error_count}" if ms.error_count else ""
+            print(
+                f"  {ms.name}: mean={ms.mean:.4f}, pass_rate={ms.pass_rate:.1%} ({ms.passed_count}/{ms.count}){err_suffix}"
+            )
         print(f"  Quality pass rate: {result.quality_pass_rate:.1%}")
+        if result.metric_errors:
+            print(f"  Metric errors: {result.metric_errors} (excluded from pass rates and means)")
 
         # Safety is a hard constraint (ADR-003): surfaced separately, never
         # folded into the quality pass rate.

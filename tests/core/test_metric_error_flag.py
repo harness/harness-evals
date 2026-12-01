@@ -70,3 +70,44 @@ async def test_flag_is_per_metric() -> None:
     by_name = {s.name: s for s in scores}
     assert "metric_error" not in (by_name["low"].metadata or {})
     assert by_name["raises"].metadata["metric_error"] is True
+
+
+async def test_judge_concurrency_caps_simultaneous_async_metrics_across_dataset() -> None:
+    import asyncio
+
+    from harness_evals.core.golden import Golden
+    from harness_evals.core.runner import evaluate_dataset
+
+    active = 0
+    max_active = 0
+
+    class SlowAsyncMetric(BaseMetric):
+        def __init__(self, name: str) -> None:
+            super().__init__(name, Dimension.CORRECTNESS)
+
+        def measure(self, eval_case: EvalCase) -> Score:
+            return Score(name=self.name, value=1.0, threshold=0.5)
+
+        async def a_measure(self, eval_case: EvalCase) -> Score:
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return Score(name=self.name, value=1.0, threshold=0.5)
+
+    goldens = [Golden(input=f"q-{i}", expected="a") for i in range(6)]
+
+    async def fast_agent(golden: Golden) -> EvalCase:
+        return EvalCase.from_golden(golden, output="a")
+
+    scores = await evaluate_dataset(
+        goldens,
+        fast_agent,
+        metrics=[SlowAsyncMetric("j1"), SlowAsyncMetric("j2"), SlowAsyncMetric("j3")],
+        concurrency=6,
+        judge_concurrency=2,
+    )
+    assert len(scores) == 6
+    assert max_active <= 2
+    assert max_active >= 1

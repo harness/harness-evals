@@ -121,6 +121,62 @@ class TestSummarize:
         assert result.by_metric["m1"].count == 2
         assert result.by_metric["m2"].count == 1
 
+    def test_metric_error_excluded_from_means_pass_rates_and_safety_violations(self):
+        """Metric execution errors (e.g. judge 429) must not pollute means or safety violations."""
+        all_scores = [
+            [
+                _score("geval", 1.0, 0.8, "correctness"),
+                _score("toxicity", 1.0, 1.0, "safety"),
+            ],
+            [
+                Score(
+                    name="geval",
+                    value=0.0,
+                    threshold=0.8,
+                    reason="Metric raised: 429 rate limit",
+                    metadata={"dimension": "correctness", "metric_error": True},
+                ),
+                Score(
+                    name="toxicity",
+                    value=0.0,
+                    threshold=1.0,
+                    reason="Metric raised: 502 bad gateway",
+                    metadata={"dimension": "safety", "metric_error": True},
+                ),
+            ],
+        ]
+        result = summarize(all_scores)
+
+        assert result.metric_errors == 2
+        assert result.by_metric["geval"].mean == 1.0
+        assert result.by_metric["geval"].pass_rate == 1.0
+        assert result.by_metric["geval"].count == 1
+        assert result.by_metric["geval"].error_count == 1
+        assert result.quality_pass_rate == 1.0
+        assert result.safety_pass_rate == 1.0
+        assert result.safety_violations == 0
+
+    def test_all_errored_metric_retained_with_zero_count_and_error_count(self):
+        all_scores = [
+            [
+                Score(
+                    name="geval",
+                    value=0.0,
+                    threshold=0.8,
+                    reason="Metric raised: boom",
+                    metadata={"dimension": "correctness", "metric_error": True},
+                )
+            ]
+        ]
+        result = summarize(all_scores)
+
+        assert result.metric_errors == 1
+        ms = result.by_metric["geval"]
+        assert ms.count == 0
+        assert ms.error_count == 1
+        assert ms.mean == 0.0
+        assert ms.pass_rate == 0.0
+
 
 @pytest.mark.unit
 class TestDimensionAggregation:

@@ -39,6 +39,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Override the JSON sink output path (timestamp suffix still applies when unique_per_run is set in the eval YAML)",
     )
     run_parser.add_argument(
+        "--html",
+        default=None,
+        help="Write a self-contained HTML report to this path (overrides existing html sink or appends one)",
+    )
+    run_parser.add_argument(
         "--no-progress",
         action="store_true",
         help="Disable stderr progress lines during eval runs",
@@ -187,6 +192,7 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     from harness_evals.config.runner import (
+        apply_html_report_file,
         apply_json_result_file,
         build_baseline_store,
         gate_against_baseline,
@@ -232,6 +238,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if args.result_file:
         apply_json_result_file(cfg, args.result_file)
+    if args.html:
+        apply_html_report_file(cfg, args.html)
 
     baseline_spec = cfg.baseline if (args.baseline or args.update_baseline) else None
 
@@ -242,6 +250,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if baseline_spec:
         try:
             gate_against_baseline(scores, baseline_spec)
+        except FileNotFoundError:
+            if args.baseline or baseline_spec.run_id is not None:
+                raise
         except BaselineRegressionError as exc:
             print(f"Baseline regression: {exc}", file=sys.stderr)
             exit_code = 1
@@ -255,6 +266,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if fail_under_result:
             print(fail_under_result, file=sys.stderr)
             exit_code = 1
+
+    metric_error_count = _count_metric_errors(scores)
+    if metric_error_count:
+        print(f"{metric_error_count} metric evaluation(s) raised execution errors.", file=sys.stderr)
+        exit_code = 2
 
     if args.update_baseline and cfg.baseline:
         if exit_code != 0:
@@ -273,10 +289,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _count_metric_errors(scores: list[list]) -> int:
+    from harness_evals.summary import is_metric_error
+
+    return sum(1 for case_scores in scores for score in case_scores if is_metric_error(score))
+
+
 def _any_metric_failed(scores: list[list]) -> bool:
+    from harness_evals.summary import is_metric_error
+
     for case_scores in scores:
         for score in case_scores:
-            if not score.passed:
+            if not is_metric_error(score) and not score.passed:
                 return True
     return False
 
@@ -286,10 +310,13 @@ def _check_fail_under(scores: list[list], threshold: float) -> str | None:
 
     from collections import defaultdict
 
+    from harness_evals.summary import is_metric_error
+
     by_metric: dict[str, list[float]] = defaultdict(list)
     for case_scores in scores:
         for score in case_scores:
-            by_metric[score.name].append(score.value)
+            if not is_metric_error(score):
+                by_metric[score.name].append(score.value)
 
     failures: list[str] = []
     for name, values in sorted(by_metric.items()):

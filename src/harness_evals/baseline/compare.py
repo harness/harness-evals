@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from harness_evals.core.score import Score
+from harness_evals.summary import is_metric_error
 
 
 @dataclass
@@ -82,8 +83,12 @@ def compare_to_baseline(
     common_metrics = sorted(set(current) & set(baseline))
 
     for metric in common_metrics:
-        cur_avg = _mean_value(current[metric])
-        base_avg = _mean_value(baseline[metric])
+        cur_valid = [s for s in current[metric] if not is_metric_error(s)]
+        base_valid = [s for s in baseline[metric] if not is_metric_error(s)]
+        if not cur_valid or not base_valid:
+            continue
+        cur_avg = _mean_value(cur_valid)
+        base_avg = _mean_value(base_valid)
         delta = round(cur_avg - base_avg, 10)
         detail = MetricDelta(
             metric=metric,

@@ -132,6 +132,53 @@ class TestCmdRun:
         assert json_sinks
         assert json_sinks[0].params["path"] == str(tmp_path / "custom.jsonl")
 
+    def test_run_html_flag_writes_report_without_yaml_edit(self, tmp_path) -> None:
+        config_path = _write_config(tmp_path, goldens_content='{"input": "4", "expected": "4"}\n')
+        html_out = tmp_path / "report.html"
+
+        from tests.conftest import MockLLM
+
+        mock = MockLLM()
+
+        async def fake_generate(prompt, **kwargs):
+            return "4"
+
+        mock.generate = fake_generate
+
+        with patch("harness_evals.config.runner.build_llm", return_value=mock):
+            exit_code = main(["run", config_path, "--html", str(html_out)])
+
+        assert exit_code == 0
+        assert html_out.exists()
+        assert "cli-test" in html_out.read_text(encoding="utf-8")
+
+    def test_run_html_flag_overrides_existing_html_sink(self, tmp_path) -> None:
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "4", "expected": "4"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        config_path = tmp_path / "eval.yaml"
+        config_path.write_text(
+            _MINIMAL_CONFIG.format(dataset_path=str(dataset_path), prompt_path=str(prompt_path)).replace(
+                "sinks: []",
+                "sinks:\n  - type: html\n    path: ./output/default.html\n    title: Custom Title",
+            )
+        )
+        captured_cfg: list = []
+
+        def capture_run(cfg, *, baseline=..., show_progress=True):
+            captured_cfg.append(cfg)
+            return []
+
+        with patch("harness_evals.config.runner.run_config", side_effect=capture_run):
+            exit_code = main(["run", str(config_path), "--html", str(tmp_path / "override.html")])
+
+        assert exit_code == 0
+        html_sinks = [s for s in captured_cfg[0].sinks if s.type == "html"]
+        assert len(html_sinks) == 1
+        assert html_sinks[0].params["path"] == str(tmp_path / "override.html")
+        assert html_sinks[0].params["title"] == "Custom Title"
+
     def test_run_fail_under(self, tmp_path) -> None:
         config_path = _write_config(tmp_path)
 
@@ -233,6 +280,84 @@ class TestCmdRun:
         captured = capsys.readouterr()
         assert "Baseline regression" in captured.err
         assert "--fail-under" in captured.err
+
+    def test_run_metric_error_returns_exit_code_2_and_skips_update_baseline(self, tmp_path, capsys) -> None:
+        from harness_evals.core.score import Score
+
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "4", "expected": "4"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        cfg_path = tmp_path / "err-eval.yaml"
+        cfg_path.write_text(
+            "name: err-test\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: prompt\n"
+            f"  prompt: {prompt_path}\n"
+            "  model: {provider: openai, name: gpt-4o}\n"
+            "metrics:\n"
+            "  - exact_match\n"
+            "baseline:\n"
+            "  store: json\n"
+            f"  path: {tmp_path / 'baselines'}\n"
+        )
+
+        errored_scores = [
+            [
+                Score(
+                    name="geval",
+                    value=0.0,
+                    threshold=0.7,
+                    reason="Metric raised: 429 rate limit",
+                    metadata={"metric_error": True},
+                )
+            ]
+        ]
+        with patch("harness_evals.config.runner.run_config", return_value=errored_scores):
+            exit_code = main(["run", str(cfg_path), "--update-baseline"])
+
+        assert exit_code == 2
+        captured = capsys.readouterr()
+        assert "execution error" in captured.err
+        assert not (tmp_path / "baselines" / "latest.json").exists()
+
+    def test_run_update_baseline_initializes_on_first_run_and_blocks_regression_ratchet(self, tmp_path, capsys) -> None:
+        from harness_evals.core.score import Score
+
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "4", "expected": "4"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        baselines_dir = tmp_path / "baselines"
+        cfg_path = tmp_path / "init-baseline.yaml"
+        cfg_path.write_text(
+            "name: init-baseline\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: prompt\n"
+            f"  prompt: {prompt_path}\n"
+            "  model: {provider: openai, name: gpt-4o}\n"
+            "metrics:\n"
+            "  - exact_match\n"
+            "baseline:\n"
+            "  store: json\n"
+            f"  path: {baselines_dir}\n"
+        )
+
+        passing = [[Score(name="exact_match", value=1.0, threshold=0.8)]]
+        with patch("harness_evals.config.runner.run_config", return_value=passing):
+            assert main(["run", str(cfg_path), "--update-baseline"]) == 0
+
+        latest_file = baselines_dir / "latest.json"
+        assert latest_file.exists()
+        initial_latest = latest_file.read_text(encoding="utf-8")
+
+        regressed = [[Score(name="exact_match", value=0.82, threshold=0.8)]]
+        with patch("harness_evals.config.runner.run_config", return_value=regressed):
+            assert main(["run", str(cfg_path), "--update-baseline"]) == 1
+
+        assert latest_file.read_text(encoding="utf-8") == initial_latest
 
 
 # ---------------------------------------------------------------------------

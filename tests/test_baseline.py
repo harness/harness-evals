@@ -278,6 +278,25 @@ class TestCompareToBaseline:
 
         assert result.has_regressions
 
+    def test_metric_error_scores_excluded_from_baseline_mean(self):
+        """A judge 429 error on one item must not trigger a bogus regression."""
+        baseline = {"geval": [_score("geval", 0.9), _score("geval", 0.9)]}
+        current = {
+            "geval": [
+                _score("geval", 0.9),
+                Score(
+                    name="geval",
+                    value=0.0,
+                    threshold=0.8,
+                    reason="Metric raised: 429",
+                    metadata={"metric_error": True},
+                ),
+            ]
+        }
+        result = compare_to_baseline(current, baseline, tolerance=0.05)
+        assert not result.has_regressions
+        assert len(result.unchanged) == 1
+
 
 # ---------------------------------------------------------------------------
 # BaselineResult

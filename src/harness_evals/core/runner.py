@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from harness_evals.core.eval_case import EvalCase
 from harness_evals.core.golden import Golden
-from harness_evals.core.metric import BaseMetric
+from harness_evals.core.metric import BaseMetric, ReliabilityMetric
 from harness_evals.core.score import Score
 from harness_evals.core.sink import BaseSink
 from harness_evals.llm.usage import TokenUsage, collect_token_usage
@@ -111,10 +111,24 @@ def evaluate(
     return scores
 
 
+def _is_async_metric(metric: BaseMetric) -> bool:
+    """Return True when *metric* overrides async scoring (e.g. LLM/embedding/decision/HTTP)."""
+    cls = type(metric)
+    if isinstance(metric, ReliabilityMetric):
+        return (
+            cls.a_measure_runs is not ReliabilityMetric.a_measure_runs
+            or cls.a_measure is not ReliabilityMetric.a_measure
+        )
+    return cls.a_measure is not BaseMetric.a_measure
+
+
 async def a_evaluate(
     eval_case: EvalCase,
     metrics: list[BaseMetric],
     sinks: list[BaseSink] | None = None,
+    *,
+    judge_concurrency: int | None = None,
+    _judge_semaphore: asyncio.Semaphore | None = None,
 ) -> list[Score]:
     """Async variant of evaluate(). Calls ``a_measure()`` on all metrics concurrently.
 
@@ -131,8 +145,12 @@ async def a_evaluate(
     ``evaluate_cases()`` and ``evaluate_dataset()`` handle this
     automatically.
     """
+    if judge_concurrency is not None and (isinstance(judge_concurrency, bool) or judge_concurrency < 1):
+        raise ValueError(f"judge_concurrency must be >= 1, got {judge_concurrency}")
 
-    async def _timed_measure(
+    sem = _judge_semaphore or (asyncio.Semaphore(judge_concurrency) if judge_concurrency is not None else None)
+
+    async def _run_metric(
         metric: BaseMetric,
     ) -> tuple[Score | None | BaseException, float, TokenUsage]:
         t0 = time.perf_counter()
@@ -142,6 +160,14 @@ async def a_evaluate(
             except BaseException as exc:
                 result = exc
         return result, (time.perf_counter() - t0) * 1000.0, usage
+
+    async def _timed_measure(
+        metric: BaseMetric,
+    ) -> tuple[Score | None | BaseException, float, TokenUsage]:
+        if sem is not None and _is_async_metric(metric):
+            async with sem:
+                return await _run_metric(metric)
+        return await _run_metric(metric)
 
     timed_results = await asyncio.gather(*[_timed_measure(m) for m in metrics])
 
@@ -281,6 +307,7 @@ async def _evaluate_dataset_single(
     sinks: list[BaseSink] | None = None,
     *,
     concurrency: int | None = None,
+    judge_semaphore: asyncio.Semaphore | None = None,
     on_result: OnResult | None = None,
     on_progress: OnProgress | None = None,
 ) -> list[list[Score]]:
@@ -352,7 +379,7 @@ async def _evaluate_dataset_single(
         else:
             if on_progress is not None:
                 await _invoke_callback(on_progress, idx, total, "scoring", label)
-            scores = await a_evaluate(eval_case, metrics)
+            scores = await a_evaluate(eval_case, metrics, _judge_semaphore=judge_semaphore)
             target_error = False
         metric_names = ", ".join(score.name for score in scores)
         target_error_suffix = " target_error=True" if target_error else ""
@@ -393,6 +420,7 @@ async def _evaluate_dataset_conversation(
     sinks: list[BaseSink] | None = None,
     *,
     concurrency: int | None = None,
+    judge_semaphore: asyncio.Semaphore | None = None,
     simulator_llm: BaseLLM | None = None,
     on_result: OnResult | None = None,
     on_progress: OnProgress | None = None,
@@ -473,7 +501,7 @@ async def _evaluate_dataset_conversation(
 
             if on_progress is not None:
                 await _invoke_callback(on_progress, idx, total, "scoring", label)
-            scores = await a_evaluate(eval_case, metrics)
+            scores = await a_evaluate(eval_case, metrics, _judge_semaphore=judge_semaphore)
             if on_result is not None:
                 await _invoke_callback(on_result, idx, total, eval_case, scores)
             if sink_queue is not None:
@@ -541,6 +569,7 @@ async def evaluate_dataset(
     sinks: list[BaseSink] | None = None,
     *,
     concurrency: int | None = None,
+    judge_concurrency: int | None = None,
     simulator_llm: BaseLLM | None = None,
     on_result: OnResult | None = None,
     on_progress: OnProgress | None = None,
@@ -595,11 +624,15 @@ async def evaluate_dataset(
         TypeError: If ``goldens`` contains a mix of ``Golden`` and
             ``ConversationGolden`` instances.
     """
-    if concurrency is not None and concurrency < 1:
+    if concurrency is not None and (isinstance(concurrency, bool) or concurrency < 1):
         raise ValueError(f"concurrency must be >= 1, got {concurrency}")
+    if judge_concurrency is not None and (isinstance(judge_concurrency, bool) or judge_concurrency < 1):
+        raise ValueError(f"judge_concurrency must be >= 1, got {judge_concurrency}")
 
     if not goldens:
         return []
+
+    judge_sem = asyncio.Semaphore(judge_concurrency) if judge_concurrency is not None else None
 
     from harness_evals.conversation.golden import ConversationGolden as _ConvGolden
 
@@ -628,6 +661,7 @@ async def evaluate_dataset(
             metrics,
             sinks,
             concurrency=concurrency,
+            judge_semaphore=judge_sem,
             simulator_llm=simulator_llm,
             on_result=on_result,
             on_progress=on_progress,
@@ -643,6 +677,7 @@ async def evaluate_dataset(
         metrics,
         sinks,
         concurrency=concurrency,
+        judge_semaphore=judge_sem,
         on_result=on_result,
         on_progress=on_progress,
     )

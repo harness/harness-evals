@@ -79,11 +79,14 @@ class EvalConfig:
     target: TargetSpec
     metrics: list[MetricSpec]
     judge_llm: ModelSpec | None = None
+    embedding_model: ModelSpec | None = None
+    decision_provider: ModelSpec | None = None
     conversation: ConversationSpec | None = None
     sinks: list[SinkSpec] = field(default_factory=lambda: [SinkSpec("stdout")])
     baseline: BaselineSpec | None = None
     plugins: list[str] = field(default_factory=list)
     concurrency: int | None = None
+    judge_concurrency: int | None = None
     golden_ids: list[str] | None = None
     modules: list[str] | None = None
     golden_tags: dict[str, str | list[str]] | None = None
@@ -96,11 +99,14 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
         "target",
         "metrics",
         "judge_llm",
+        "embedding_model",
+        "decision_provider",
         "conversation",
         "sinks",
         "baseline",
         "plugins",
         "concurrency",
+        "judge_concurrency",
         "golden_ids",
         "modules",
         "golden_tags",
@@ -157,6 +163,8 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
     metrics = [_parse_metric(m) for m in raw_metrics]
 
     judge_llm = _parse_model(raw["judge_llm"]) if raw.get("judge_llm") else None
+    embedding_model = _parse_model(raw["embedding_model"]) if raw.get("embedding_model") else None
+    decision_provider = _parse_model(raw["decision_provider"]) if raw.get("decision_provider") else None
     conversation = _parse_conversation(raw["conversation"], judge_llm=judge_llm) if raw.get("conversation") else None
 
     raw_sinks = raw.get("sinks", ["stdout"])
@@ -174,6 +182,12 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
     ):
         raise HarnessEvalsError("'concurrency' must be an integer >= 1")
 
+    judge_concurrency = raw.get("judge_concurrency")
+    if judge_concurrency is not None and (
+        isinstance(judge_concurrency, bool) or not isinstance(judge_concurrency, int) or judge_concurrency < 1
+    ):
+        raise HarnessEvalsError("'judge_concurrency' must be an integer >= 1")
+
     golden_ids = parse_golden_ids(raw["golden_ids"]) if raw.get("golden_ids") is not None else None
     modules = parse_modules(raw["modules"]) if raw.get("modules") is not None else None
     golden_tags = parse_golden_tags(raw["golden_tags"]) if raw.get("golden_tags") is not None else None
@@ -184,11 +198,14 @@ def loads_config(text: str, *, base_dir: Path | None = None) -> EvalConfig:
         target=target,
         metrics=metrics,
         judge_llm=judge_llm,
+        embedding_model=embedding_model,
+        decision_provider=decision_provider,
         conversation=conversation,
         sinks=sinks,
         baseline=baseline,
         plugins=plugins,
         concurrency=concurrency,
+        judge_concurrency=judge_concurrency,
         golden_ids=golden_ids,
         modules=modules,
         golden_tags=golden_tags,

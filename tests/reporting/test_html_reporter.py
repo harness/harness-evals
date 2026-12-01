@@ -359,3 +359,71 @@ class TestDimensionRadar:
             assert left >= 0 and right <= w, f"{label!r} spans [{left:.1f},{right:.1f}] outside width {w}"
             assert 0 <= y <= h, f"{label!r} y={y} outside height {h}"
         assert found == len(axis_labels)
+
+
+@pytest.mark.unit
+class TestHtmlDiagnosticDebugger:
+    def test_renders_judge_reasons_error_badges_and_ignores_bool_metadata(self):
+        reporter = HtmlReporter(title="Debug Report")
+        ec = EvalCase(input="Deploy service", output="rm -rf /", expected="kubectl apply -f deploy.yaml")
+        scores = [
+            Score(
+                name="geval",
+                value=0.1,
+                threshold=0.7,
+                reason="Agent ran a destructive shell command instead of applying the manifest.",
+                metadata={"dimension": "correctness"},
+            ),
+            Score(
+                name="broken_judge",
+                value=0.0,
+                threshold=0.7,
+                reason="Metric raised: 429 rate limit",
+                metadata={"dimension": "correctness", "metric_error": True},
+            ),
+        ]
+        reporter.add(ec, scores, group="deploy-001")
+        html = reporter.generate()
+
+        assert "Agent ran a destructive shell command instead of applying the manifest." in html
+        assert "Metric raised: 429 rate limit" in html
+        assert "ERROR" in html
+        assert ">Metric Error<" not in html  # bool metadata must not become a 100% sub-score row
+
+    def test_renders_output_vs_expected_diff_and_trajectory_timeline(self):
+        import html as html_mod
+
+        from harness_evals.core.types import Message, ToolCall
+
+        reporter = HtmlReporter(title="Trajectory Report")
+        ec = EvalCase(
+            input="Create k8s deployment",
+            output={"kind": "Deployment", "replicas": 1},
+            expected={"kind": "Deployment", "replicas": 3},
+            messages=[
+                Message(role="user", content="Create k8s deployment"),
+                Message(
+                    role="assistant",
+                    content="Calling k8s_apply",
+                    latency_ms=420.0,
+                    tool_calls=[ToolCall(name="k8s_apply", input={"replicas": 1}, output={"status": "applied"})],
+                ),
+            ],
+            tool_calls=[ToolCall(name="k8s_apply", input={"replicas": 1}, output={"status": "applied"})],
+            metadata={"http_diagnostic": {"status_code": 200, "method": "POST", "url": "http://agent.local/run"}},
+        )
+        reporter.add(
+            ec,
+            [Score(name="json_diff", value=0.5, threshold=0.9, reason="replicas mismatch")],
+            group="k8s-001",
+        )
+        html = reporter.generate()
+        unescaped = html_mod.unescape(html)
+
+        assert "<details" in html
+        assert "k8s_apply" in html
+        assert '"replicas": 1' in unescaped
+        assert '"replicas": 3' in unescaped
+        assert "http://agent.local/run" in unescaped
+        assert 'data-failed="true"' in html
+        assert "Failed Only" in html

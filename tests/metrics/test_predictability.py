@@ -139,3 +139,42 @@ class TestDiscriminationMetric:
         score = metric.measure_dataset(cases, outcomes)
         assert score.metadata["n_positive"] == 1
         assert score.metadata["n_negative"] == 1
+
+    @pytest.mark.asyncio
+    async def test_evaluate_dataset_dispatches_dataset_level_metrics_once(self):
+        from harness_evals import summarize
+        from harness_evals.core.golden import Golden
+        from harness_evals.core.runner import evaluate_dataset
+        from harness_evals.metrics.deterministic.exact_match import ExactMatchMetric
+
+        goldens = [
+            Golden(input="correct-1", expected="ok"),
+            Golden(input="correct-2", expected="ok"),
+            Golden(input="wrong-1", expected="ok"),
+            Golden(input="wrong-2", expected="ok"),
+        ]
+
+        async def confident_when_right_agent(golden: Golden) -> EvalCase:
+            is_right = str(golden.input).startswith("correct")
+            return EvalCase.from_golden(
+                golden,
+                output="ok" if is_right else "bad",
+                confidence=1.0 if is_right else 0.0,
+            )
+
+        all_scores = await evaluate_dataset(
+            goldens,
+            confident_when_right_agent,
+            metrics=[
+                ExactMatchMetric(),
+                CalibrationMetric(n_bins=2, threshold=0.8),
+                DiscriminationMetric(threshold=0.8),
+            ],
+        )
+        summary = summarize(all_scores)
+        assert summary.by_metric["exact_match"].count == 4
+        assert summary.by_metric["exact_match"].pass_rate == 0.5
+        assert summary.by_metric["calibration"].count == 1
+        assert summary.by_metric["calibration"].mean == pytest.approx(1.0)
+        assert summary.by_metric["discrimination"].count == 1
+        assert summary.by_metric["discrimination"].mean == pytest.approx(1.0)

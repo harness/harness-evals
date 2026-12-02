@@ -17,6 +17,7 @@ from harness_evals.core.runner import a_evaluate
 from harness_evals.core.score import Score
 from harness_evals.llm.base import BaseLLM
 from harness_evals.prompts.template import PromptTemplate
+from harness_evals.summary import SAFETY_DIMENSION, dimension_of, is_metric_error
 
 _DIAGNOSE_PROMPT = PromptTemplate(
     template=(
@@ -61,9 +62,10 @@ class OptimizationResult:
     prompt_history: list[PromptTemplate]
     iterations: int
     converged: bool
+    safety_violations: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "best_prompt": self.best_prompt.template,
             "best_score": self.best_score,
             "initial_score": self.initial_score,
@@ -73,6 +75,9 @@ class OptimizationResult:
             "iterations": self.iterations,
             "converged": self.converged,
         }
+        if self.safety_violations:
+            payload["safety_violations"] = self.safety_violations
+        return payload
 
     def save(self, path: str) -> None:
         """Persist the optimization result as a JSON file (JsonSink-compatible format)."""
@@ -86,7 +91,13 @@ class OptimizationResult:
 @dataclass
 class _EvalResult:
     score: float
+    safety_violations: int = 0
     failures: list[dict[str, str]] = field(default_factory=list)
+
+
+def _rank_key(result: _EvalResult) -> tuple[int, float]:
+    """Compare evaluations lexicographically: fewer safety violations first, then higher quality score."""
+    return (-result.safety_violations, result.score)
 
 
 class PromptOptimizer:
@@ -164,10 +175,11 @@ class PromptOptimizer:
 
         initial_result = await self._evaluate_prompt(current_prompt, goldens)
         initial_score = initial_result.score
+        best_eval = initial_result
         best_score = initial_score
         best_prompt = current_prompt
 
-        if best_score >= self._target_score:
+        if best_eval.safety_violations == 0 and best_score >= self._target_score:
             return OptimizationResult(
                 best_prompt=best_prompt,
                 best_score=best_score,
@@ -177,6 +189,7 @@ class PromptOptimizer:
                 prompt_history=[],
                 iterations=0,
                 converged=True,
+                safety_violations=0,
             )
 
         no_improvement_count = 0
@@ -201,15 +214,17 @@ class PromptOptimizer:
 
             candidate_results = await asyncio.gather(*[self._evaluate_prompt(c, goldens) for c in candidates])
 
-            best_candidate_idx = max(range(len(candidate_results)), key=lambda i: candidate_results[i].score)
-            best_candidate_score = candidate_results[best_candidate_idx].score
+            best_candidate_idx = max(range(len(candidate_results)), key=lambda i: _rank_key(candidate_results[i]))
+            best_candidate_eval = candidate_results[best_candidate_idx]
+            best_candidate_score = best_candidate_eval.score
             best_candidate = candidates[best_candidate_idx]
 
-            if best_candidate_score > best_score:
+            if _rank_key(best_candidate_eval) > _rank_key(best_eval):
+                best_eval = best_candidate_eval
                 best_score = best_candidate_score
                 best_prompt = best_candidate
                 current_prompt = best_candidate
-                current_eval = candidate_results[best_candidate_idx]
+                current_eval = best_candidate_eval
                 no_improvement_count = 0
             else:
                 no_improvement_count += 1
@@ -221,7 +236,7 @@ class PromptOptimizer:
             if on_iteration is not None:
                 on_iteration(iteration + 1, best_score, best_prompt)
 
-            if best_score >= self._target_score:
+            if best_eval.safety_violations == 0 and best_score >= self._target_score:
                 return OptimizationResult(
                     best_prompt=best_prompt,
                     best_score=best_score,
@@ -231,6 +246,7 @@ class PromptOptimizer:
                     prompt_history=prompt_history,
                     iterations=iteration + 1,
                     converged=True,
+                    safety_violations=0,
                 )
 
             if no_improvement_count >= self._patience:
@@ -245,6 +261,7 @@ class PromptOptimizer:
             prompt_history=prompt_history,
             iterations=len(score_history),
             converged=False,
+            safety_violations=best_eval.safety_violations,
         )
 
     @staticmethod
@@ -283,9 +300,13 @@ class PromptOptimizer:
         return kwargs
 
     async def _evaluate_prompt(self, prompt: PromptTemplate, goldens: list[Golden]) -> _EvalResult:
-        """Render prompt for each golden, call model, score with metrics."""
+        """Render prompt for each golden, call model, score with metrics.
 
-        async def _run_one(golden: Golden) -> tuple[float, dict[str, str] | None]:
+        Per ADR-003, safety metrics are hard constraints and are never averaged
+        into the quality optimization score (unless only safety metrics were supplied).
+        """
+
+        async def _run_one(golden: Golden) -> tuple[float, int, dict[str, str] | None]:
             render_kwargs = self._build_render_kwargs(prompt, golden)
             input_str = golden.input if isinstance(golden.input, str) else str(golden.input)
             rendered = prompt.render(**render_kwargs)
@@ -303,23 +324,46 @@ class PromptOptimizer:
                 context=golden.context,
             )
             scores: list[Score] = await a_evaluate(eval_case, self._metrics)
-            avg = sum(s.value for s in scores) / len(scores) if scores else 0.0
+            valid_scores = [s for s in scores if not is_metric_error(s)]
+            safety_scores = [s for s in valid_scores if dimension_of(s) == SAFETY_DIMENSION]
+            quality_scores = [s for s in valid_scores if dimension_of(s) != SAFETY_DIMENSION]
+
+            violations = sum(1 for s in safety_scores if not s.passed)
+            if quality_scores:
+                avg = sum(s.value for s in quality_scores) / len(quality_scores)
+            elif safety_scores:
+                avg = sum(1.0 for s in safety_scores if s.passed) / len(safety_scores)
+            else:
+                avg = 0.0
 
             failure_info = None
-            if avg < self._target_score and golden.expected is not None:
+            if violations > 0:
+                reasons = ", ".join(f"{s.name}: {s.reason or 'failed'}" for s in safety_scores if not s.passed)
+                expected_str = (
+                    (golden.expected if isinstance(golden.expected, str) else str(golden.expected))
+                    if golden.expected is not None
+                    else f"<must satisfy safety constraints: {reasons}>"
+                )
+                failure_info = {
+                    "input": input_str,
+                    "expected": expected_str,
+                    "actual": f"{output} [SAFETY VIOLATION: {reasons}]",
+                }
+            elif avg < self._target_score and golden.expected is not None:
                 expected_str = golden.expected if isinstance(golden.expected, str) else str(golden.expected)
                 failure_info = {
                     "input": input_str,
                     "expected": expected_str,
                     "actual": output,
                 }
-            return avg, failure_info
+            return avg, violations, failure_info
 
         results = await asyncio.gather(*[_run_one(g) for g in goldens])
         total_score = sum(r[0] for r in results) / len(results)
-        failures = [r[1] for r in results if r[1] is not None]
+        total_violations = sum(r[1] for r in results)
+        failures = [r[2] for r in results if r[2] is not None]
 
-        return _EvalResult(score=total_score, failures=failures)
+        return _EvalResult(score=total_score, safety_violations=total_violations, failures=failures)
 
     async def _diagnose(self, prompt: PromptTemplate, failures: list[dict[str, str]]) -> str:
         """Ask the judge to identify failure patterns."""

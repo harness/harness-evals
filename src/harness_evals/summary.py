@@ -27,6 +27,11 @@ def order_dimensions(dimensions: list[str]) -> list[str]:
     return ordered + extras
 
 
+def is_metric_error(score: Score) -> bool:
+    """Return True if *score* represents a metric execution exception rather than a model judgment."""
+    return bool((score.metadata or {}).get("metric_error") is True)
+
+
 @dataclass
 class MetricSummary:
     """Aggregate statistics for a single metric across multiple eval cases."""
@@ -39,6 +44,7 @@ class MetricSummary:
     max_value: float
     passed_count: int
     failed_count: int
+    error_count: int = 0
 
 
 @dataclass
@@ -73,6 +79,7 @@ class ScoreSummary:
     quality_pass_rate: float = 0.0
     safety_pass_rate: float = 0.0
     safety_violations: int = 0
+    metric_errors: int = 0
 
 
 def dimension_of(score: Score) -> str:
@@ -110,16 +117,37 @@ def summarize(all_scores: list[list[Score]]) -> ScoreSummary:
     metrics) are excluded automatically.
     """
     buckets: dict[str, list[Score]] = {}
+    error_buckets: dict[str, int] = {}
     dim_buckets: dict[str, list[Score]] = {}
+    total_errors = 0
     for case_scores in all_scores:
         for score in case_scores:
             if score is None:
                 continue
-            buckets.setdefault(score.name, []).append(score)
+            buckets.setdefault(score.name, [])
+            if is_metric_error(score):
+                error_buckets[score.name] = error_buckets.get(score.name, 0) + 1
+                total_errors += 1
+                continue
+            buckets[score.name].append(score)
             dim_buckets.setdefault(dimension_of(score), []).append(score)
 
     by_metric: dict[str, MetricSummary] = {}
     for name, scores in buckets.items():
+        err_count = error_buckets.get(name, 0)
+        if not scores:
+            by_metric[name] = MetricSummary(
+                name=name,
+                mean=0.0,
+                pass_rate=0.0,
+                count=0,
+                min_value=0.0,
+                max_value=0.0,
+                passed_count=0,
+                failed_count=0,
+                error_count=err_count,
+            )
+            continue
         values = [s.value for s in scores]
         passed = sum(1 for s in scores if s.passed)
         by_metric[name] = MetricSummary(
@@ -131,6 +159,7 @@ def summarize(all_scores: list[list[Score]]) -> ScoreSummary:
             max_value=max(values),
             passed_count=passed,
             failed_count=len(values) - passed,
+            error_count=err_count,
         )
 
     by_dimension: dict[str, DimensionSummary] = {}
@@ -161,6 +190,7 @@ def summarize(all_scores: list[list[Score]]) -> ScoreSummary:
         quality_pass_rate=quality_pass_rate,
         safety_pass_rate=safety_pass_rate,
         safety_violations=safety_violations,
+        metric_errors=total_errors,
     )
 
 
@@ -685,12 +715,15 @@ def summary_to_dict(
     """Serialize a :class:`ScoreSummary` for JSON output (e.g. JSONL footer record)."""
     metrics: dict[str, object] = {}
     for name, ms in result.by_metric.items():
-        metrics[name] = {
+        metric_entry: dict[str, object] = {
             "mean": round(ms.mean, 4),
             "pass_rate": round(ms.pass_rate, 4),
             "passed_count": ms.passed_count,
             "count": ms.count,
         }
+        if ms.error_count:
+            metric_entry["error_count"] = ms.error_count
+        metrics[name] = metric_entry
 
     dimensions: dict[str, object] = {}
     for dim in order_dimensions(list(result.by_dimension)):
@@ -714,6 +747,8 @@ def summary_to_dict(
         "metrics": metrics,
         "dimensions": dimensions,
     }
+    if result.metric_errors:
+        payload["metric_errors"] = result.metric_errors
     if judge_spend is not None:
         payload["judge_spend"] = judge_spend_to_dict(judge_spend)
     if turn_latency is not None:

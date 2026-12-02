@@ -5,6 +5,31 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0]
+
+### Added
+
+- **YAML sink & provider parity**: `config.runner.build_sink()` now supports `html` (`HtmlSink`), lazy-imported `otlp` (`OtlpSink`), and lazy-imported `langfuse` (`LangfuseSink`) with explicit install hints when optional extras are absent. `EvalConfig` and `config.runner.build_metric()` gain `embedding_model`, `decision_provider`, `${VAR}` interpolation in metric params, unambiguous legacy heuristic option translation (`normalize_metric_config`), and constructor-option validation.
+- **CLI `--html`, `--judge-cache`, and static `--validate` preflight**:
+  - `harness-evals run <cfg> --html <path>` writes a self-contained HTML report without editing YAML.
+  - `harness-evals run <cfg> --validate` now runs `validate_config()`, statically checking metric/sink/provider names, configured metric contracts (`resolve_metric_contract`), required LLM/embedding/decision providers, `repeat >= 2` for `ReliabilityMetric`s, and authored field readiness (`expected`, `expected_tools`, `expected_tool_calls`, `context`) on local datasets without live API calls.
+  - `harness-evals run <cfg> --judge-cache` (and `judge_cache` in YAML) wraps judge LLMs in a persistent, content-addressed WAL SQLite cache (`CachedLLM`).
+- **Judge concurrency & `metric_error` separation**:
+  - `a_evaluate()`, `evaluate_dataset()`, and `EvalConfig` accept `judge_concurrency: int | None` to throttle simultaneous async judge/provider calls across concurrent dataset evaluations without blocking deterministic checks.
+  - `summarize()`, `StdoutSink`, `compare_to_baseline()`, and `cli.py` separate metric execution exceptions (`metadata["metric_error"] = True`) from genuine `0.0` model quality scores (`MetricSummary.error_count`, `ScoreSummary.metric_errors`, `[ERROR]` stdout badge, CLI exit code `2`).
+- **Multi-run (`repeat: K`), dataset-level metrics, and `OutcomeConsistencyMetric` modes**:
+  - `evaluate_dataset()` and `EvalConfig` accept `repeat: int` to execute targets `K` times per golden and populate `EvalCase.runs` for `ReliabilityMetric`s, and automatically dispatch `measure_dataset` metrics (`CalibrationMetric`, `DiscriminationMetric`) once across the dataset.
+  - `OutcomeConsistencyMetric` canonicalizes dict/list key order and supports `inner_metric` pass/fail comparison (`+ OutcomeConsistencyMetric.with_metric()`) and `mode="bernoulli"` variance normalization (`C_out`).
+- **Per-golden baseline regression tracking & Markdown output**: `_enrich_score()` stamps `golden_id` onto `Score.metadata`; `compare_to_baseline()` and `BaselineResult` detect individual `PASS <-> FAIL` flips (`CaseFlip`, `case_regressions`, `case_improvements`, configurable `gate_case_regressions`) and render PR-ready Markdown via `BaselineResult.to_markdown()`.
+- **Interactive HTML trace & diff debugger**: `HtmlReporter` adds client-side status/search filtering (`All`, `Failed Only`, `Safety Violations`, `Metric Errors`) and collapsible `<details>` diagnostic drawers with `PASS`/`FAIL`/`ERROR` badges, `Score.reason` judge chain-of-thought, Input/Output/Expected panels + unified diffs, multi-turn `messages`/`tool_calls` timelines, and redacted `http_diagnostic` payloads.
+- **Trace-to-golden curation (`harness-evals curate`)**: `harness_evals.datasets.curate` (`eval_case_to_golden`, `eval_case_to_conversation_golden`, `curate_from_file`, `scrub_sensitive_text`) and `harness-evals curate` promote failed `JsonSink` JSONL runs, `EvalCase` JSONL, or OTel GenAI span JSON files into `.jsonl` regression goldens with optional PII and credential redaction.
+
+### Fixed
+
+- **ADR-003 enforcement in `PromptOptimizer`**: safety metric scores are no longer averaged into candidate quality scores (preventing both score inflation when passing and score dilution when failing); candidates rank lexicographically by `(-safety_violations, quality_score)` and cannot converge while `safety_violations > 0`.
+- **Initial `--update-baseline` bootstrap**: running `harness-evals run <cfg> --update-baseline` against a new baseline directory with no existing `latest.json` now initializes the baseline cleanly while still blocking regression ratchets on subsequent runs.
+- **Boolean metadata in `HtmlReporter`**: boolean `Score.metadata` entries (such as `metric_error=True`) are no longer treated as numeric `1.0` (`100%`) sub-scores.
+
 ## [0.29.5]
 
 ### Added

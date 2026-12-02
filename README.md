@@ -90,11 +90,15 @@ baseline: {store: json, path: .evals/baseline.json}
 
 ```bash
 harness-evals run my-eval.eval.yaml                # run the eval
+harness-evals run my-eval.eval.yaml --validate     # static contract + dataset preflight check (no API calls)
+harness-evals run my-eval.eval.yaml --html report.html  # emit interactive trace, diff & radar HTML report
+harness-evals run my-eval.eval.yaml --judge-cache  # cache judge LLM responses locally in SQLite
 harness-evals run my-eval.eval.yaml --golden-ids case-a,case-b  # run subset by golden id
 harness-evals run my-eval.eval.yaml --modules ci,ce             # run goldens tagged module=ci or ce
 harness-evals run my-eval.eval.yaml --golden-tags scenario_type=write,environment=qa
-harness-evals run my-eval.eval.yaml --baseline     # compare against stored baseline
+harness-evals run my-eval.eval.yaml --baseline     # compare against stored baseline (aggregate + per-golden flips)
 harness-evals run my-eval.eval.yaml --fail-under 0.8  # CI gate on absolute score
+harness-evals curate results.jsonl -o regressions.jsonl --only-failed --scrub-pii  # promote failures to goldens
 harness-evals list-metrics                         # see all available metrics
 harness-evals discover                             # find all *.eval.yaml in cwd
 ```

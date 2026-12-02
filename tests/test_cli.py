@@ -105,6 +105,74 @@ class TestCmdRun:
         captured = capsys.readouterr()
         assert "Config valid" in captured.err
 
+    def test_run_validate_catches_unknown_metric_kind(self, tmp_path, capsys) -> None:
+        config_path = _write_config(tmp_path)
+        cfg_file = tmp_path / "eval.yaml"
+        cfg_file.write_text(cfg_file.read_text(encoding="utf-8").replace("exact_match", "not_a_real_metric"))
+
+        exit_code = main(["run", config_path, "--validate"])
+        assert exit_code == 2
+        assert "not_a_real_metric" in capsys.readouterr().err
+
+    def test_run_validate_catches_missing_judge_llm_for_http_target(self, tmp_path, capsys) -> None:
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "hi", "expected": "hello"}\n')
+        cfg_path = tmp_path / "http-judge.yaml"
+        cfg_path.write_text(
+            "name: missing-judge\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: http\n"
+            "  url: http://localhost:8080/run\n"
+            "metrics:\n"
+            "  - geval\n"
+        )
+
+        exit_code = main(["run", str(cfg_path), "--validate"])
+        assert exit_code == 2
+        assert "judge_llm" in capsys.readouterr().err
+
+    def test_run_validate_catches_reliability_metric_without_repeat(self, tmp_path, capsys) -> None:
+        config_path = _write_config(tmp_path)
+        cfg_file = tmp_path / "eval.yaml"
+        cfg_file.write_text(cfg_file.read_text(encoding="utf-8").replace("exact_match", "outcome_consistency"))
+
+        exit_code = main(["run", config_path, "--validate"])
+        assert exit_code == 2
+        assert "repeat" in capsys.readouterr().err
+
+    def test_run_validate_catches_missing_expected_field_in_local_dataset(self, tmp_path, capsys) -> None:
+        config_path = _write_config(tmp_path, goldens_content='{"input": "hi without expected"}\n')
+
+        exit_code = main(["run", config_path, "--validate"])
+        assert exit_code == 2
+        err = capsys.readouterr().err
+        assert "exact_match" in err
+        assert "expected" in err
+
+    def test_run_validate_catches_invalid_metric_contract_options(self, tmp_path, capsys) -> None:
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "hi", "expected": "hello"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        cfg_path = tmp_path / "bad-opts.yaml"
+        cfg_path.write_text(
+            "name: bad-opts\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: prompt\n"
+            f"  prompt: {prompt_path}\n"
+            "  model: {provider: openai, name: gpt-4o}\n"
+            "metrics:\n"
+            "  - kind: tool_correctness\n"
+            "    params:\n"
+            "      mode: not_a_valid_mode\n"
+        )
+
+        exit_code = main(["run", str(cfg_path), "--validate"])
+        assert exit_code == 2
+        assert "tool_correctness" in capsys.readouterr().err
+
     def test_run_result_file_overrides_json_sink_path(self, tmp_path) -> None:
         dataset_path = tmp_path / "goldens.jsonl"
         dataset_path.write_text('{"input": "hi", "expected": "hello"}\n')
@@ -131,6 +199,53 @@ class TestCmdRun:
         json_sinks = [s for s in captured_cfg[0].sinks if s.type == "json"]
         assert json_sinks
         assert json_sinks[0].params["path"] == str(tmp_path / "custom.jsonl")
+
+    def test_run_html_flag_writes_report_without_yaml_edit(self, tmp_path) -> None:
+        config_path = _write_config(tmp_path, goldens_content='{"input": "4", "expected": "4"}\n')
+        html_out = tmp_path / "report.html"
+
+        from tests.conftest import MockLLM
+
+        mock = MockLLM()
+
+        async def fake_generate(prompt, **kwargs):
+            return "4"
+
+        mock.generate = fake_generate
+
+        with patch("harness_evals.config.runner.build_llm", return_value=mock):
+            exit_code = main(["run", config_path, "--html", str(html_out)])
+
+        assert exit_code == 0
+        assert html_out.exists()
+        assert "cli-test" in html_out.read_text(encoding="utf-8")
+
+    def test_run_html_flag_overrides_existing_html_sink(self, tmp_path) -> None:
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "4", "expected": "4"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        config_path = tmp_path / "eval.yaml"
+        config_path.write_text(
+            _MINIMAL_CONFIG.format(dataset_path=str(dataset_path), prompt_path=str(prompt_path)).replace(
+                "sinks: []",
+                "sinks:\n  - type: html\n    path: ./output/default.html\n    title: Custom Title",
+            )
+        )
+        captured_cfg: list = []
+
+        def capture_run(cfg, *, baseline=..., show_progress=True):
+            captured_cfg.append(cfg)
+            return []
+
+        with patch("harness_evals.config.runner.run_config", side_effect=capture_run):
+            exit_code = main(["run", str(config_path), "--html", str(tmp_path / "override.html")])
+
+        assert exit_code == 0
+        html_sinks = [s for s in captured_cfg[0].sinks if s.type == "html"]
+        assert len(html_sinks) == 1
+        assert html_sinks[0].params["path"] == str(tmp_path / "override.html")
+        assert html_sinks[0].params["title"] == "Custom Title"
 
     def test_run_fail_under(self, tmp_path) -> None:
         config_path = _write_config(tmp_path)
@@ -233,6 +348,115 @@ class TestCmdRun:
         captured = capsys.readouterr()
         assert "Baseline regression" in captured.err
         assert "--fail-under" in captured.err
+
+    def test_run_metric_error_returns_exit_code_2_and_skips_update_baseline(self, tmp_path, capsys) -> None:
+        from harness_evals.core.score import Score
+
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "4", "expected": "4"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        cfg_path = tmp_path / "err-eval.yaml"
+        cfg_path.write_text(
+            "name: err-test\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: prompt\n"
+            f"  prompt: {prompt_path}\n"
+            "  model: {provider: openai, name: gpt-4o}\n"
+            "metrics:\n"
+            "  - exact_match\n"
+            "baseline:\n"
+            "  store: json\n"
+            f"  path: {tmp_path / 'baselines'}\n"
+        )
+
+        errored_scores = [
+            [
+                Score(
+                    name="geval",
+                    value=0.0,
+                    threshold=0.7,
+                    reason="Metric raised: 429 rate limit",
+                    metadata={"metric_error": True},
+                )
+            ]
+        ]
+        with patch("harness_evals.config.runner.run_config", return_value=errored_scores):
+            exit_code = main(["run", str(cfg_path), "--update-baseline"])
+
+        assert exit_code == 2
+        captured = capsys.readouterr()
+        assert "execution error" in captured.err
+        assert not (tmp_path / "baselines" / "latest.json").exists()
+
+    def test_run_update_baseline_initializes_on_first_run_and_blocks_regression_ratchet(self, tmp_path, capsys) -> None:
+        from harness_evals.core.score import Score
+
+        dataset_path = tmp_path / "goldens.jsonl"
+        dataset_path.write_text('{"input": "4", "expected": "4"}\n')
+        prompt_path = tmp_path / "prompt.txt"
+        prompt_path.write_text("{{input}}", encoding="utf-8")
+        baselines_dir = tmp_path / "baselines"
+        cfg_path = tmp_path / "init-baseline.yaml"
+        cfg_path.write_text(
+            "name: init-baseline\n"
+            f"dataset: {dataset_path}\n"
+            "target:\n"
+            "  type: prompt\n"
+            f"  prompt: {prompt_path}\n"
+            "  model: {provider: openai, name: gpt-4o}\n"
+            "metrics:\n"
+            "  - exact_match\n"
+            "baseline:\n"
+            "  store: json\n"
+            f"  path: {baselines_dir}\n"
+        )
+
+        passing = [[Score(name="exact_match", value=1.0, threshold=0.8)]]
+        with patch("harness_evals.config.runner.run_config", return_value=passing):
+            assert main(["run", str(cfg_path), "--update-baseline"]) == 0
+
+        latest_file = baselines_dir / "latest.json"
+        assert latest_file.exists()
+        initial_latest = latest_file.read_text(encoding="utf-8")
+
+        regressed = [[Score(name="exact_match", value=0.82, threshold=0.8)]]
+        with patch("harness_evals.config.runner.run_config", return_value=regressed):
+            assert main(["run", str(cfg_path), "--update-baseline"]) == 1
+
+        assert latest_file.read_text(encoding="utf-8") == initial_latest
+
+    def test_curate_command_writes_failed_goldens_jsonl(self, tmp_path) -> None:
+        from harness_evals.core.eval_case import EvalCase
+        from harness_evals.core.score import Score
+        from harness_evals.datasets.io import load_dataset
+        from harness_evals.sinks.json_sink import JsonSink
+
+        sink_file = tmp_path / "run.jsonl"
+        out_goldens = tmp_path / "curated.goldens.jsonl"
+        sink = JsonSink(str(sink_file), include_eval_case=True, omit_messages=True, overwrite=True)
+        sink.write(
+            [Score(name="exact_match", value=1.0, threshold=1.0)],
+            EvalCase(input="ok", output="ok", expected="ok", metadata={"golden_id": "g-pass"}),
+        )
+        sink.write(
+            [Score(name="exact_match", value=0.0, threshold=1.0, reason="mismatch")],
+            EvalCase(
+                input="broken user@example.com",
+                output="wrong",
+                expected="right",
+                metadata={"golden_id": "g-fail"},
+            ),
+        )
+        sink.finalize()
+
+        exit_code = main(["curate", str(sink_file), "-o", str(out_goldens), "--only-failed", "--scrub-pii"])
+        assert exit_code == 0
+        curated = load_dataset(str(out_goldens))
+        assert len(curated) == 1
+        assert curated[0].id == "g-fail"
+        assert "user@example.com" not in str(curated[0].input)
 
 
 # ---------------------------------------------------------------------------

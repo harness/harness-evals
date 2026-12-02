@@ -2,10 +2,10 @@
 
 ## Context
 
-Three sources inform this design:
-- **[Strategy doc](../aiEvals/docs/harness-evals-oss-strategy.md)**: Defines the OSS/commercial split, 22-metric inventory, 3 differentiators (structural eval, operational metrics, CI/CD-native)
-- **[aiEvals](../aiEvals/)**: Internal implementation with ~25 evaluators, CLI, FastAPI server -- used as pattern reference only (clean-room)
-- **[ml-infra/evals](../ml-infra/evals/)**: Battle-tested eval code for KG/Dashboard/Routing/YAML -- validates which patterns actually work in production
+Three pillars inform this design:
+- **OSS/Platform parity**: A standalone Apache-2.0 scoring engine focused on three differentiators (structural eval, operational metrics, CI/CD-native execution) that runs identically in local CI and online trace scoring
+- **Clean-room modular SDK**: Single-file, single-class evaluators with zero heavy core dependencies
+- **Production workload grounding**: Patterns validated on structured YAML/JSON generation, routing, knowledge-graph queries, and multi-turn tool-using agents
 - **Research paper**: ["Towards a Science of AI Agent Reliability"](https://arxiv.org/abs/2602.16666v2) (Rabanser, Kapoor, Kirgis, Liu, Utpala, Narayanan -- Princeton, Feb 2026) -- defines 12 reliability metrics across 4 dimensions, grounded in safety-critical engineering. Core thesis: accuracy alone is insufficient; reliability must be measured independently.
 
 ## Research Foundation: Agent Reliability Framework

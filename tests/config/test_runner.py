@@ -82,6 +82,83 @@ class TestBuildMetric:
         with pytest.raises(HarnessEvalsError, match="requires an LLM"):
             build_metric(MetricSpec(kind="turn_faithfulness"))
 
+    def test_embedding_metric_without_embedding_raises(self) -> None:
+        with pytest.raises(HarnessEvalsError, match="embedding_model"):
+            build_metric(MetricSpec(kind="embedding_similarity"))
+
+    def test_embedding_metric_with_embedding(self) -> None:
+        from harness_evals.llm.embedding import BaseEmbedding
+
+        class StubEmbedding(BaseEmbedding):
+            async def embed(self, texts: list[str]) -> list[list[float]]:
+                return [[1.0, 0.0] for _ in texts]
+
+        emb = StubEmbedding()
+        metric = build_metric(MetricSpec(kind="embedding_similarity", threshold=0.9), embedding=emb)
+        assert metric.name == "embedding_similarity"
+        assert metric.threshold == 0.9
+        assert metric.embedding is emb
+
+    def test_decision_metric_without_provider_raises(self) -> None:
+        with pytest.raises(HarnessEvalsError, match="decision_provider"):
+            build_metric(
+                MetricSpec(
+                    kind="decision_noul",
+                    params={"instructions": "Check policy", "criteria": "Contains PII?"},
+                )
+            )
+
+    def test_decision_metric_with_provider(self) -> None:
+        from harness_evals.decision.base import BaseDecisionProvider
+        from harness_evals.decision.types import DecisionResponse
+
+        class StubDecisionProvider(BaseDecisionProvider):
+            async def a_ask(self, state, questions):
+                return DecisionResponse(model="stub", answers={}, input_tokens=0, output_tokens=0)
+
+        provider = StubDecisionProvider()
+        metric = build_metric(
+            MetricSpec(
+                kind="decision_noul",
+                threshold=0.8,
+                params={"instructions": "Check policy", "criteria": "Contains PII?"},
+            ),
+            decision_provider=provider,
+        )
+        assert metric.name == "noul"
+        assert metric.threshold == 0.8
+        assert metric.provider is provider
+
+    def test_resolves_env_vars_in_metric_params(self, monkeypatch: pytest.MonkeyPatch, mock_llm) -> None:
+        monkeypatch.setenv("EVAL_CRITERIA", "Must cite primary documentation")
+        metric = build_metric(MetricSpec(kind="geval", params={"criteria": "${EVAL_CRITERIA}"}), llm=mock_llm())
+        assert metric.criteria == "Must cite primary documentation"
+
+    @pytest.mark.parametrize(
+        ("kind", "legacy_params", "attr", "expected"),
+        [
+            ("latency", {"max_value": 1500}, "max_ms", 1500),
+            ("token_cost", {"max_value": 500}, "max_tokens", 500),
+            ("cost_efficiency", {"max_value": 0.25}, "max_cost_usd", 0.25),
+            ("bleu", {"max_ngram": 3}, "max_n", 3),
+            ("tool_correctness", {"pair": "subset"}, "mode", "subset"),
+        ],
+    )
+    def test_legacy_heuristic_option_aliases_translated(
+        self, kind: str, legacy_params: dict, attr: str, expected: object
+    ) -> None:
+        metric = build_metric(MetricSpec(kind=kind, params=legacy_params))
+        assert getattr(metric, attr) == expected
+
+    def test_legacy_heuristic_option_collision_prefers_canonical(self) -> None:
+        metric = build_metric(MetricSpec(kind="latency", params={"max_value": 9999, "max_ms": 1200}))
+        assert metric.max_ms == 1200
+
+    @pytest.mark.parametrize("ambiguous_value", [0.05, 50, True, False])
+    def test_legacy_token_cost_rejects_ambiguous_values(self, ambiguous_value: object) -> None:
+        with pytest.raises(TypeError):
+            build_metric(MetricSpec(kind="token_cost", params={"max_value": ambiguous_value}))
+
 
 # ---------------------------------------------------------------------------
 # env var resolution in model params
@@ -187,6 +264,87 @@ class TestBuildSink:
         )
         assert isinstance(sink, JsonSink)
         assert sink.path == out
+
+    def test_html_sink(self, tmp_path) -> None:
+        from harness_evals.reporting.html_sink import HtmlSink
+
+        out = tmp_path / "report.html"
+        sink = build_sink(SinkSpec(type="html", params={"path": str(out), "title": "My Report"}))
+        assert isinstance(sink, HtmlSink)
+        assert sink.path == out
+
+    def test_bare_html_sink_uses_default_path_and_bare_json_raises_harness_error(self) -> None:
+        from pathlib import Path
+
+        from harness_evals.reporting.html_sink import HtmlSink
+
+        html_sink = build_sink(SinkSpec(type="html"))
+        assert isinstance(html_sink, HtmlSink)
+        assert html_sink.path == Path("eval-report.html")
+
+        with pytest.raises(HarnessEvalsError, match="path"):
+            build_sink(SinkSpec(type="json"))
+
+    def test_otlp_sink(self) -> None:
+        from unittest.mock import MagicMock
+
+        from harness_evals.sinks.otlp_sink import OtlpSink
+
+        mock_metric_exporter = MagicMock()
+        mock_span_exporter = MagicMock()
+        with patch(
+            "harness_evals.sinks.otlp_sink._load_http_exporters",
+            return_value=(mock_metric_exporter, mock_span_exporter),
+        ):
+            sink = build_sink(SinkSpec(type="otlp", params={"endpoint": "http://localhost:4318", "protocol": "http"}))
+            try:
+                assert isinstance(sink, OtlpSink)
+            finally:
+                sink.shutdown()
+
+    def test_langfuse_sink(self) -> None:
+        from harness_evals.sinks.langfuse_sink import LangfuseSink
+
+        with patch("harness_evals.sinks.langfuse_sink.Langfuse"):
+            sink = build_sink(
+                SinkSpec(
+                    type="langfuse",
+                    params={"public_key": "pk-test", "secret_key": "sk-test", "host": "http://localhost:3000"},
+                )
+            )
+            assert isinstance(sink, LangfuseSink)
+
+    def test_otlp_sink_missing_extra_raises_clear_install_hint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import builtins
+
+        from harness_evals.errors import MissingAdapterError
+
+        real_import = builtins.__import__
+
+        def block_otlp(name, *args, **kwargs):
+            if name == "harness_evals.sinks.otlp_sink":
+                raise ImportError("No module named 'opentelemetry'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", block_otlp)
+        with pytest.raises(MissingAdapterError, match=r"harness-evals\[otlp\]"):
+            build_sink(SinkSpec(type="otlp"))
+
+    def test_langfuse_sink_missing_extra_raises_clear_install_hint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import builtins
+
+        from harness_evals.errors import MissingAdapterError
+
+        real_import = builtins.__import__
+
+        def block_langfuse(name, *args, **kwargs):
+            if name == "harness_evals.sinks.langfuse_sink":
+                raise ImportError("No module named 'langfuse'")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", block_langfuse)
+        with pytest.raises(MissingAdapterError, match=r"harness-evals\[langfuse\]"):
+            build_sink(SinkSpec(type="langfuse"))
 
 
 @pytest.mark.unit

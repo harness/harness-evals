@@ -25,9 +25,11 @@ from harness_evals.core.metric import BaseMetric
 from harness_evals.core.runner import evaluate_dataset
 from harness_evals.core.score import Score
 from harness_evals.core.sink import BaseSink
+from harness_evals.decision.base import BaseDecisionProvider
 from harness_evals.env import resolve_env_in_value
-from harness_evals.errors import BaselineRegressionError, HarnessEvalsError, UnknownMetricError
+from harness_evals.errors import BaselineRegressionError, HarnessEvalsError, MissingAdapterError, UnknownMetricError
 from harness_evals.llm.base import BaseLLM
+from harness_evals.llm.embedding import BaseEmbedding
 from harness_evals.logging_config import dataset_sample_summary
 from harness_evals.plugins import (
     baseline_store as lookup_baseline_store,
@@ -62,6 +64,16 @@ _LLM_PROVIDERS: dict[str, str] = {
     "bedrock_openai": "harness_evals.llm.bedrock.BedrockOpenAILLM",
 }
 
+_EMBEDDING_PROVIDERS: dict[str, str] = {
+    "openai": "harness_evals.llm.openai_embedding.OpenAIEmbedding",
+    "harness_gateway": "harness_evals.llm.harness_gateway.HarnessGatewayOpenAIEmbedding",
+    "harness_llm_gateway": "harness_evals.llm.harness_gateway.HarnessGatewayOpenAIEmbedding",
+}
+
+_DECISION_PROVIDERS: dict[str, str] = {
+    "typesafe": "harness_evals.decision.typesafe.TypeSafeDecisionProvider",
+}
+
 logger = logging.getLogger(__name__)
 
 
@@ -80,6 +92,40 @@ def build_llm(spec: ModelSpec) -> BaseLLM:
     if dotted is None:
         valid = ", ".join(sorted(_LLM_PROVIDERS))
         raise HarnessEvalsError(f"Unknown LLM provider {spec.provider!r}. Valid providers: {valid}")
+
+    module_path, class_name = dotted.rsplit(".", 1)
+    import importlib
+
+    mod = importlib.import_module(module_path)
+    cls = getattr(mod, class_name)
+    resolved_params = _resolve_env_in_params(spec.params)
+    return cls(model=spec.name, **resolved_params)
+
+
+def build_embedding(spec: ModelSpec) -> BaseEmbedding:
+    """Construct a ``BaseEmbedding`` from a ``ModelSpec``."""
+
+    dotted = _EMBEDDING_PROVIDERS.get(spec.provider)
+    if dotted is None:
+        valid = ", ".join(sorted(_EMBEDDING_PROVIDERS))
+        raise HarnessEvalsError(f"Unknown embedding provider {spec.provider!r}. Valid providers: {valid}")
+
+    module_path, class_name = dotted.rsplit(".", 1)
+    import importlib
+
+    mod = importlib.import_module(module_path)
+    cls = getattr(mod, class_name)
+    resolved_params = _resolve_env_in_params(spec.params)
+    return cls(model=spec.name, **resolved_params)
+
+
+def build_decision_provider(spec: ModelSpec) -> BaseDecisionProvider:
+    """Construct a ``BaseDecisionProvider`` from a ``ModelSpec``."""
+
+    dotted = _DECISION_PROVIDERS.get(spec.provider)
+    if dotted is None:
+        valid = ", ".join(sorted(_DECISION_PROVIDERS))
+        raise HarnessEvalsError(f"Unknown decision provider {spec.provider!r}. Valid providers: {valid}")
 
     module_path, class_name = dotted.rsplit(".", 1)
     import importlib
@@ -234,6 +280,8 @@ def build_metric(
     spec: MetricSpec,
     llm: BaseLLM | None = None,
     *,
+    embedding: BaseEmbedding | None = None,
+    decision_provider: BaseDecisionProvider | None = None,
     registry: dict[str, type] | None = None,
 ) -> BaseMetric:
     """Construct a ``BaseMetric`` from a ``MetricSpec``.
@@ -241,14 +289,33 @@ def build_metric(
     Pass a pre-built ``registry`` to avoid rebuilding it for every metric.
     """
 
+    from harness_evals.metrics.factory import (
+        _LEGACY_HEURISTIC_OPTIONS,
+        _validate_constructor_options,
+        normalize_metric_config,
+    )
+
+    builtin_registry = _build_registry()
     if registry is None:
-        registry = _build_registry()
+        registry = dict(builtin_registry)
         registry.update(registered_metrics())
     cls = registry.get(spec.kind)
     if cls is None:
         raise UnknownMetricError(spec.kind, sorted(registry))
 
     sig = inspect.signature(cls.__init__)
+    resolved_params = _resolve_env_in_params(spec.params)
+
+    if spec.kind in _LEGACY_HEURISTIC_OPTIONS:
+        resolved_params = normalize_metric_config(
+            "heuristic",
+            {"options": resolved_params},
+            kind=spec.kind,
+        )["options"]
+
+    if builtin_registry.get(spec.kind) is cls:
+        _validate_constructor_options(cls, resolved_params, reserved={"provider"})
+
     kwargs: dict[str, Any] = {}
 
     if "llm" in sig.parameters:
@@ -259,10 +326,24 @@ def build_metric(
             )
         kwargs["llm"] = llm
 
+    if "embedding" in sig.parameters:
+        if embedding is None:
+            raise HarnessEvalsError(
+                f"Metric {spec.kind!r} requires an embedding model. Set 'embedding_model' in your eval config."
+            )
+        kwargs["embedding"] = embedding
+
+    if "provider" in sig.parameters:
+        if decision_provider is None:
+            raise HarnessEvalsError(
+                f"Metric {spec.kind!r} requires a decision provider. Set 'decision_provider' in your eval config."
+            )
+        kwargs["provider"] = decision_provider
+
     if spec.threshold is not None:
         kwargs["threshold"] = spec.threshold
 
-    kwargs.update(spec.params)
+    kwargs.update(resolved_params)
 
     return cls(**kwargs)
 
@@ -270,6 +351,7 @@ def build_metric(
 def build_sink(spec: SinkSpec) -> BaseSink:
     """Construct a ``BaseSink`` from a ``SinkSpec``."""
 
+    from harness_evals.reporting.html_sink import HtmlSink
     from harness_evals.sinks.csv_sink import CsvSink
     from harness_evals.sinks.json_sink import JsonSink
     from harness_evals.sinks.junit_sink import JUnitSink
@@ -280,12 +362,32 @@ def build_sink(spec: SinkSpec) -> BaseSink:
         "json": JsonSink,
         "csv": CsvSink,
         "junit": JUnitSink,
+        "html": HtmlSink,
     }
 
     params = _resolve_env_in_params(spec.params)
+    if spec.type == "html":
+        params.setdefault("path", "eval-report.html")
+    elif spec.type in {"json", "csv", "junit"} and not params.get("path"):
+        raise HarnessEvalsError(f"Sink {spec.type!r} requires a non-empty 'path' parameter.")
+
     cls = builtin_sinks.get(spec.type)
     if cls is not None:
         return cls(**params)
+
+    if spec.type == "otlp":
+        try:
+            from harness_evals.sinks.otlp_sink import OtlpSink
+        except ImportError as exc:
+            raise MissingAdapterError("otlp", "sinks", "harness-evals[otlp]") from exc
+        return OtlpSink(**params)
+
+    if spec.type == "langfuse":
+        try:
+            from harness_evals.sinks.langfuse_sink import LangfuseSink
+        except ImportError as exc:
+            raise MissingAdapterError("langfuse", "sinks", "harness-evals[langfuse]") from exc
+        return LangfuseSink(**params)
 
     cls = lookup_sink(spec.type)
     return cls(**params)
@@ -301,6 +403,188 @@ def apply_json_result_file(cfg: EvalConfig, path: str) -> None:
         updated = True
     if not updated:
         raise HarnessEvalsError("No JSON sink found in eval config; add a sink with type: json or omit --result-file")
+
+
+def apply_html_report_file(cfg: EvalConfig, path: str) -> None:
+    """Configure an HTML report sink on ``cfg`` (CLI ``--html``).
+
+    Overrides ``path`` on any existing ``html`` sink; if none exists, appends
+    a new ``html`` sink titled ``cfg.name`` so any config can emit an HTML
+    report without editing YAML.
+    """
+    updated = False
+    for sink in cfg.sinks:
+        if sink.type != "html":
+            continue
+        sink.params["path"] = path
+        updated = True
+    if not updated:
+        cfg.sinks.append(SinkSpec(type="html", params={"path": path, "title": cfg.name}))
+
+
+_KNOWN_BUILTIN_SINKS = frozenset({"stdout", "json", "csv", "junit", "html", "otlp", "langfuse"})
+_AUTHORED_GOLDEN_INPUTS = {
+    "expected": "expected",
+    "expected_tools": "expected_tools",
+    "expected_tool_calls": "expected_tool_calls",
+}
+
+
+def validate_config(cfg: EvalConfig) -> list[str]:
+    """Statically validate *cfg* contracts, provider wiring, and local dataset fields without live API calls."""
+    from pathlib import Path
+
+    from harness_evals.core.metric import MetricInput, ReliabilityMetric
+    from harness_evals.datasets.filter import (
+        filter_goldens_by_ids,
+        filter_goldens_by_tags,
+        merge_golden_tag_filter,
+        parse_golden_ids,
+        parse_golden_tags,
+        parse_modules,
+    )
+    from harness_evals.datasets.io import load_dataset
+    from harness_evals.metrics.factory import (
+        _LEGACY_HEURISTIC_OPTIONS,
+        _validate_constructor_options,
+        normalize_metric_config,
+    )
+    from harness_evals.validation.contracts import resolve_metric_contract
+    from harness_evals.validation.types import ReasonCode
+
+    errors: list[str] = []
+    try:
+        load_plugins(cfg.plugins)
+    except Exception as exc:
+        errors.append(f"Plugin load failed: {exc}")
+        return errors
+
+    builtin_registry = _build_registry()
+    full_registry = dict(builtin_registry)
+    full_registry.update(registered_metrics())
+
+    if cfg.judge_llm is not None and cfg.judge_llm.provider not in _LLM_PROVIDERS:
+        errors.append(f"Unknown judge_llm provider {cfg.judge_llm.provider!r}")
+    if cfg.embedding_model is not None and cfg.embedding_model.provider not in _EMBEDDING_PROVIDERS:
+        errors.append(f"Unknown embedding_model provider {cfg.embedding_model.provider!r}")
+    if cfg.decision_provider is not None and cfg.decision_provider.provider not in _DECISION_PROVIDERS:
+        errors.append(f"Unknown decision_provider {cfg.decision_provider.provider!r}")
+
+    for s in cfg.sinks:
+        if s.type in {"json", "csv", "junit"} and not s.params.get("path"):
+            errors.append(f"Sink {s.type!r} requires a non-empty 'path' parameter.")
+        elif s.type not in _KNOWN_BUILTIN_SINKS:
+            try:
+                lookup_sink(s.type)
+            except Exception as exc:
+                errors.append(f"Unknown sink {s.type!r}: {exc}")
+
+    has_llm = cfg.judge_llm is not None or cfg.target.type == "prompt"
+    has_embedding = cfg.embedding_model is not None
+    has_decision = cfg.decision_provider is not None
+    effective_repeat = cfg.repeat or 1
+
+    resolved_metric_classes: list[tuple[MetricSpec, type[BaseMetric], MetricInput | set[MetricInput]]] = []
+    for m in cfg.metrics:
+        cls = full_registry.get(m.kind)
+        if cls is None:
+            errors.append(f"Unknown metric kind {m.kind!r} (valid: {', '.join(sorted(full_registry))})")
+            continue
+
+        sig = inspect.signature(cls.__init__)
+        try:
+            params = _resolve_env_in_params(m.params)
+        except ValueError:
+            params = dict(m.params)
+
+        if m.kind in _LEGACY_HEURISTIC_OPTIONS:
+            params = normalize_metric_config("heuristic", {"options": params}, kind=m.kind)["options"]
+
+        required_inputs = set(cls.eval_inputs.required)
+        if builtin_registry.get(m.kind) is cls:
+            try:
+                _validate_constructor_options(cls, params, reserved={"provider"})
+            except Exception as exc:
+                errors.append(f"Metric {m.kind!r} invalid params: {exc}")
+                continue
+
+            contract = resolve_metric_contract(m.kind, params if params else None)
+            error_reasons = [
+                r for r in contract.reasons if r.severity == "error" and r.code != ReasonCode.UNREVIEWED_CONTRACT
+            ]
+            if error_reasons:
+                msgs = "; ".join(r.message for r in error_reasons)
+                errors.append(f"Metric {m.kind!r} rejected by contract check: {msgs}")
+                continue
+            if contract.reviewed:
+                required_inputs = set(contract.inputs.required)
+
+        if "llm" in sig.parameters and not has_llm:
+            errors.append(
+                f"Metric {m.kind!r} requires an LLM; set 'judge_llm' in your eval config or use a prompt target."
+            )
+        if "embedding" in sig.parameters and not has_embedding:
+            errors.append(f"Metric {m.kind!r} requires an embedding model; set 'embedding_model' in your eval config.")
+        if "provider" in sig.parameters and not has_decision:
+            errors.append(
+                f"Metric {m.kind!r} requires a decision provider; set 'decision_provider' in your eval config."
+            )
+        if issubclass(cls, ReliabilityMetric) and effective_repeat < 2:
+            errors.append(f"Metric {m.kind!r} requires repeated runs; set 'repeat: 2' (or higher) in your eval config.")
+
+        resolved_metric_classes.append((m, cls, required_inputs))
+
+    if cfg.dataset.source == "local":
+        dataset_path = Path(cfg.dataset.id)
+        if not dataset_path.exists():
+            errors.append(f"Local dataset file not found: {dataset_path}")
+            return errors
+        try:
+            if cfg.conversation is not None:
+                from harness_evals.conversation import load_conversation_dataset
+
+                goldens: list[Any] = load_conversation_dataset(str(dataset_path))
+            else:
+                goldens = load_dataset(str(dataset_path))
+
+            golden_ids = parse_golden_ids(cfg.golden_ids) if cfg.golden_ids is not None else None
+            if golden_ids is not None:
+                goldens = filter_goldens_by_ids(goldens, golden_ids)
+            modules = parse_modules(cfg.modules) if cfg.modules is not None else None
+            golden_tags = parse_golden_tags(cfg.golden_tags) if cfg.golden_tags is not None else None
+            tag_filter = merge_golden_tag_filter(modules=modules, golden_tags=golden_tags)
+            if tag_filter is not None:
+                goldens = filter_goldens_by_tags(goldens, tag_filter)
+        except Exception as exc:
+            errors.append(f"Dataset validation failed for {dataset_path}: {exc}")
+            return errors
+
+        if not goldens:
+            errors.append(f"Dataset {dataset_path} produced 0 goldens after filtering.")
+            return errors
+
+        if cfg.conversation is None:
+            for m, cls, required_inputs in resolved_metric_classes:
+                if cls.measure_dataset is not BaseMetric.measure_dataset and len(goldens) < 2:
+                    errors.append(f"Metric {m.kind!r} requires at least 2 dataset goldens, found {len(goldens)}.")
+                for req in required_inputs:
+                    attr = _AUTHORED_GOLDEN_INPUTS.get(req.value)
+                    if attr is not None:
+                        missing = sum(1 for g in goldens if getattr(g, attr, None) is None)
+                        if missing:
+                            errors.append(
+                                f"Metric {m.kind!r} requires authored field {attr!r}, "
+                                f"missing on {missing}/{len(goldens)} golden(s)."
+                            )
+                    elif req == MetricInput.CONTEXT and cfg.target.type == "prompt":
+                        missing_ctx = sum(1 for g in goldens if not getattr(g, "context", None))
+                        if missing_ctx:
+                            errors.append(
+                                f"Metric {m.kind!r} requires 'context', "
+                                f"missing on {missing_ctx}/{len(goldens)} golden(s) for prompt target."
+                            )
+
+    return errors
 
 
 def build_baseline_store(spec: BaselineSpec) -> BaselineStore:
@@ -332,13 +616,24 @@ def gate_against_baseline(scores: list[list[Score]], spec: BaselineSpec) -> None
     """Compare current scores against stored baseline.
 
     Raises ``BaselineRegressionError`` if any metric regresses beyond
-    ``spec.tolerance``.
+    ``spec.tolerance`` (or a per-golden case flips ``PASS -> FAIL`` when
+    ``spec.gate_case_regressions`` is True).
     """
 
     store = build_baseline_store(spec)
     baseline = store.load(spec.run_id)
     current = scores_to_baseline_dict(scores)
-    result = compare_to_baseline(current, baseline, tolerance=spec.tolerance)
+    result = compare_to_baseline(
+        current,
+        baseline,
+        tolerance=spec.tolerance,
+        gate_case_regressions=spec.gate_case_regressions,
+    )
+    errored = getattr(result, "errored_metrics", None)
+    if isinstance(errored, list) and errored:
+        raise HarnessEvalsError(
+            "Cannot verify baseline — metric(s) failed with execution errors on all cases: " + ", ".join(errored)
+        )
     if result.has_regressions:
         raise BaselineRegressionError(result)
 
@@ -426,9 +721,20 @@ async def _run_config_async(
     target = await build_target(cfg.target)
 
     judge_llm = _resolve_judge_llm(cfg, target)
+    embedding = build_embedding(cfg.embedding_model) if cfg.embedding_model is not None else None
+    decision_provider = build_decision_provider(cfg.decision_provider) if cfg.decision_provider is not None else None
     metric_registry = _build_registry()
     metric_registry.update(registered_metrics())
-    metrics = [build_metric(m, llm=judge_llm, registry=metric_registry) for m in cfg.metrics]
+    metrics = [
+        build_metric(
+            m,
+            llm=judge_llm,
+            embedding=embedding,
+            decision_provider=decision_provider,
+            registry=metric_registry,
+        )
+        for m in cfg.metrics
+    ]
     sinks = [build_sink(s) for s in cfg.sinks]
 
     on_progress = on_result = None
@@ -465,6 +771,8 @@ async def _run_config_async(
                 metrics=metrics,
                 sinks=sinks,
                 concurrency=cfg.concurrency,
+                judge_concurrency=cfg.judge_concurrency,
+                repeat=cfg.repeat or 1,
                 simulator_llm=simulator_llm,
                 human_input_simulator=human_input_simulator,
                 elicitation_resume_delay_s=resume_delay,
@@ -480,6 +788,8 @@ async def _run_config_async(
                 metrics=metrics,
                 sinks=sinks,
                 concurrency=cfg.concurrency,
+                judge_concurrency=cfg.judge_concurrency,
+                repeat=cfg.repeat or 1,
                 on_progress=on_progress,
                 on_result=on_result,
             )
@@ -521,7 +831,7 @@ def _build_human_input_simulator(spec: ConversationSpec, simulator_llm: BaseLLM 
 
 
 def _resolve_judge_llm(cfg: EvalConfig, target: BaseTarget) -> BaseLLM | None:
-    """Determine the LLM for judge metrics.
+    """Determine the LLM for judge metrics, optionally wrapped in ``CachedLLM``.
 
     Resolution order:
     1. Explicit ``cfg.judge_llm``
@@ -529,12 +839,18 @@ def _resolve_judge_llm(cfg: EvalConfig, target: BaseTarget) -> BaseLLM | None:
     3. ``None`` — builder will raise if a metric actually needs one
     """
 
+    llm: BaseLLM | None = None
     if cfg.judge_llm is not None:
-        return build_llm(cfg.judge_llm)
+        llm = build_llm(cfg.judge_llm)
+    else:
+        from harness_evals.targets.prompt import PromptTarget
 
-    from harness_evals.targets.prompt import PromptTarget
+        if isinstance(target, PromptTarget):
+            llm = target.model
 
-    if isinstance(target, PromptTarget):
-        return target.model
+    if llm is not None and cfg.judge_cache:
+        from harness_evals.llm.cache import DEFAULT_JUDGE_CACHE_PATH, CachedLLM
 
-    return None
+        cache_path = cfg.judge_cache if isinstance(cfg.judge_cache, str) else DEFAULT_JUDGE_CACHE_PATH
+        llm = CachedLLM(llm, cache_path=cache_path)
+    return llm

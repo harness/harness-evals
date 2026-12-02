@@ -49,6 +49,36 @@ class TestLoadsConfig:
         cfg = loads_config(_MINIMAL_YAML + "concurrency: 1\n")
         assert cfg.concurrency == 1
 
+    def test_repeat(self) -> None:
+        cfg = loads_config(_MINIMAL_YAML + "repeat: 5\n")
+        assert cfg.repeat == 5
+
+    @pytest.mark.parametrize("value", [0, -1, 1.5, "3", True])
+    def test_invalid_repeat(self, value) -> None:
+        with pytest.raises(HarnessEvalsError, match="repeat"):
+            loads_config(_MINIMAL_YAML + f"repeat: {value!r}\n")
+
+    def test_judge_concurrency_embedding_and_decision_provider(self) -> None:
+        cfg = loads_config(
+            _MINIMAL_YAML
+            + """\
+judge_concurrency: 4
+embedding_model: {provider: openai, name: text-embedding-3-small, api_key: "${OPENAI_API_KEY}"}
+decision_provider: {provider: typesafe, name: jev-latest, api_key: "${TYPESAFE_API_KEY}"}
+"""
+        )
+        assert cfg.judge_concurrency == 4
+        assert cfg.embedding_model == ModelSpec(
+            provider="openai",
+            name="text-embedding-3-small",
+            params={"api_key": "${OPENAI_API_KEY}"},
+        )
+        assert cfg.decision_provider == ModelSpec(
+            provider="typesafe",
+            name="jev-latest",
+            params={"api_key": "${TYPESAFE_API_KEY}"},
+        )
+
     def test_conversation_config(self) -> None:
         cfg = loads_config("""\
 name: conversation-eval
@@ -153,6 +183,11 @@ class TestValidation:
     def test_invalid_concurrency(self, value) -> None:
         with pytest.raises(HarnessEvalsError, match="concurrency"):
             loads_config(_MINIMAL_YAML + f"concurrency: {value!r}\n")
+
+    @pytest.mark.parametrize("value", [0, -1, 1.5, "1", True])
+    def test_invalid_judge_concurrency(self, value) -> None:
+        with pytest.raises(HarnessEvalsError, match="judge_concurrency"):
+            loads_config(_MINIMAL_YAML + f"judge_concurrency: {value!r}\n")
 
     def test_not_a_mapping(self) -> None:
         with pytest.raises(HarnessEvalsError, match="mapping"):

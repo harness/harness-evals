@@ -39,6 +39,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Override the JSON sink output path (timestamp suffix still applies when unique_per_run is set in the eval YAML)",
     )
     run_parser.add_argument(
+        "--html",
+        default=None,
+        help="Write a self-contained HTML report to this path (overrides existing html sink or appends one)",
+    )
+    run_parser.add_argument(
+        "--judge-cache",
+        action="store_true",
+        help="Enable local SQLite judge LLM response caching (.harness-evals/cache/judge_cache.sqlite)",
+    )
+    run_parser.add_argument(
         "--no-progress",
         action="store_true",
         help="Disable stderr progress lines during eval runs",
@@ -106,6 +116,26 @@ def main(argv: list[str] | None = None) -> int:
     recommend_parser.add_argument("--model", default=None, help="Model name override")
     recommend_parser.add_argument("-o", "--output", default=".", help="Output directory for EvalConfig and goldens")
 
+    # --- curate ---
+    curate_parser = sub.add_parser(
+        "curate",
+        help="Promote JsonSink runs, EvalCase JSONL, or OTel span JSON into regression Goldens",
+    )
+    curate_parser.add_argument("source", help="Input JsonSink JSONL, EvalCase JSONL, or OTel span JSON file")
+    curate_parser.add_argument("-o", "--output", required=True, help="Output .jsonl golden dataset path")
+    curate_parser.add_argument("--only-failed", action="store_true", help="Include only items with failed scores")
+    curate_parser.add_argument("--scrub-pii", action="store_true", help="Redact PII and bearer/API tokens")
+    curate_parser.add_argument(
+        "--conversation",
+        action="store_true",
+        help="Emit ConversationGolden records instead of single-turn Golden records",
+    )
+    curate_parser.add_argument(
+        "--keep-output-as-expected",
+        action="store_true",
+        help="Populate expected from actual output even when --only-failed is set",
+    )
+
     args = parser.parse_args(argv)
 
     if args.command is None:
@@ -123,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_list_metrics()
         if args.command == "discover":
             return _cmd_discover(args)
+        if args.command == "curate":
+            return _cmd_curate(args)
     except HarnessEvalsError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         if args.verbose:
@@ -187,11 +219,13 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     from harness_evals.config.runner import (
+        apply_html_report_file,
         apply_json_result_file,
         build_baseline_store,
         gate_against_baseline,
         run_config,
         scores_to_baseline_dict,
+        validate_config,
     )
     from harness_evals.config.schema import load_config
     from harness_evals.datasets.filter import (
@@ -220,6 +254,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cfg.golden_tags = intersect_golden_tag_filters(cfg.golden_tags, cli_golden_tags)
 
     if args.validate:
+        validation_errors = validate_config(cfg)
+        if validation_errors:
+            print(f"Config validation failed for {cfg.name!r}:", file=sys.stderr)
+            for err in validation_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 2
         detail = f"{len(cfg.metrics)} metrics"
         if cfg.golden_ids:
             detail += f", golden_ids={','.join(cfg.golden_ids)}"
@@ -232,6 +272,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if args.result_file:
         apply_json_result_file(cfg, args.result_file)
+    if args.html:
+        apply_html_report_file(cfg, args.html)
+    if args.judge_cache and not cfg.judge_cache:
+        cfg.judge_cache = True
 
     baseline_spec = cfg.baseline if (args.baseline or args.update_baseline) else None
 
@@ -242,6 +286,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if baseline_spec:
         try:
             gate_against_baseline(scores, baseline_spec)
+        except FileNotFoundError:
+            if args.baseline or baseline_spec.run_id is not None:
+                raise
         except BaselineRegressionError as exc:
             print(f"Baseline regression: {exc}", file=sys.stderr)
             exit_code = 1
@@ -255,6 +302,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if fail_under_result:
             print(fail_under_result, file=sys.stderr)
             exit_code = 1
+
+    metric_error_count = _count_metric_errors(scores)
+    if metric_error_count:
+        print(f"{metric_error_count} metric evaluation(s) raised execution errors.", file=sys.stderr)
+        exit_code = 2
 
     if args.update_baseline and cfg.baseline:
         if exit_code != 0:
@@ -273,10 +325,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _count_metric_errors(scores: list[list]) -> int:
+    from harness_evals.summary import is_metric_error
+
+    return sum(1 for case_scores in scores for score in case_scores if is_metric_error(score))
+
+
 def _any_metric_failed(scores: list[list]) -> bool:
+    from harness_evals.summary import is_metric_error
+
     for case_scores in scores:
         for score in case_scores:
-            if not score.passed:
+            if not is_metric_error(score) and not score.passed:
                 return True
     return False
 
@@ -286,10 +346,13 @@ def _check_fail_under(scores: list[list], threshold: float) -> str | None:
 
     from collections import defaultdict
 
+    from harness_evals.summary import is_metric_error
+
     by_metric: dict[str, list[float]] = defaultdict(list)
     for case_scores in scores:
         for score in case_scores:
-            by_metric[score.name].append(score.value)
+            if not is_metric_error(score):
+                by_metric[score.name].append(score.value)
 
     failures: list[str] = []
     for name, values in sorted(by_metric.items()):
@@ -423,6 +486,33 @@ def _cmd_discover(args: argparse.Namespace) -> int:
             found += 1
 
     print(f"\n{found} eval(s) discovered", file=sys.stderr)
+    return 0
+
+
+def _cmd_curate(args: argparse.Namespace) -> int:
+    import json
+
+    from harness_evals.datasets.curate import curate_from_file
+    from harness_evals.datasets.io import save_dataset
+
+    use_output = True if args.keep_output_as_expected else None
+    curated = curate_from_file(
+        args.source,
+        only_failed=args.only_failed,
+        scrub_pii=args.scrub_pii,
+        conversation=args.conversation,
+        use_output_as_expected=use_output,
+    )
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if args.conversation:
+        with out_path.open("w", encoding="utf-8") as f:
+            for item in curated:
+                f.write(json.dumps(item.to_dict(), ensure_ascii=False) + "\n")
+    else:
+        save_dataset(curated, str(out_path))  # type: ignore[arg-type]
+
+    print(f"Curated {len(curated)} golden(s) to {out_path}", file=sys.stderr)
     return 0
 
 

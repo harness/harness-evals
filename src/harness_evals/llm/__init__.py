@@ -1,11 +1,13 @@
 """Pluggable LLM and embedding interfaces for evaluation metrics."""
 
 from harness_evals.llm.base import BaseLLM
+from harness_evals.llm.cache import CachedLLM
 from harness_evals.llm.embedding import BaseEmbedding
 from harness_evals.llm.usage import TokenUsage, collect_token_usage, record_token_usage
 
 __all__ = [
     "BaseLLM",
+    "CachedLLM",
     "BaseEmbedding",
     "TokenUsage",
     "collect_token_usage",

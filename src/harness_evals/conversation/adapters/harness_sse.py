@@ -1,14 +1,16 @@
-"""Example elicitation adapter for Harness SSE agents.
+"""Harness SSE elicitation adapter for conversational evals.
 
-Loads when listed under ``plugins`` in an eval YAML. Registers
-``HarnessSseElicitationAdapter`` for ``conversation.elicitation_adapter:
-harness_sse``.
+Registers ``HarnessSseElicitationAdapter`` for ``conversation.elicitation_adapter:
+harness_sse``. Importing this module (directly, or via ``harness_evals.conversation``)
+registers the adapter as a side effect.
 
 When ``elicitation_hints`` are present on the golden, responses are resolved
 deterministically via intent matchers. Set ``elicitation_hints.llm_on_miss: true``
 to fall back to ``conversation.simulator_llm`` when no matcher resolves (QA wizards
 often ask different questions than prod skill flows). When hints are omitted entirely,
-the adapter always uses the simulator LLM.
+the adapter always uses the simulator LLM. Without ``llm_on_miss``, any hint miss
+(including a free-text question or plain-text form field with no matching intent)
+raises rather than answering with an empty string.
 
 For a choice whose question resolves to no usable intent, the adapter picks the
 single option exactly equal to any acceptable intent answer. With
@@ -16,9 +18,6 @@ single option exactly equal to any acceptable intent answer. With
 the single recommended option, else the single proceed/accept option.
 
 Config::
-
-    plugins:
-      - examples.harness_sse_elicitation_adapter
 
     conversation:
       elicitation_adapter: harness_sse
@@ -314,7 +313,7 @@ Always set success=true."""
                 )
             ):
                 form_values[label] = selected
-            elif options and field_type in {"select", "multi_select"}:
+            else:
                 self._raise_unresolved(
                     golden=golden,
                     pending_type="elicitation_form",
@@ -322,15 +321,6 @@ Always set success=true."""
                     intent=intent,
                     desired=desired,
                     options=options,
-                )
-            else:
-                self._record_field_miss(
-                    golden=golden,
-                    pending_type="elicitation_form",
-                    question=label,
-                    intent=intent,
-                    desired=desired,
-                    fallback="empty",
                 )
         return {
             "event_type": "action_completed",
@@ -346,13 +336,12 @@ Always set success=true."""
         intent = resolve_intent(question, golden)
         free_text = intents(golden).get(intent or "", "")
         if not free_text:
-            self._record_field_miss(
+            self._raise_unresolved(
                 golden=golden,
                 pending_type="elicitation_free_text",
                 question=question,
                 intent=intent,
                 desired=free_text,
-                fallback="empty",
             )
         return {
             "event_type": "action_completed",

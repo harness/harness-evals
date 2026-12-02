@@ -5,6 +5,214 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0]
+
+### Added
+
+- Optional `max_retries` configuration for judge and embedding clients; existing
+  provider defaults remain unchanged when it is omitted.
+
+### Changed
+
+- Python 3.10 is no longer supported; Python 3.11 or newer is required.
+- CI and release tests cover Python 3.11–3.15, including LiteLLM-based cost
+  estimation on Python 3.15.
+
+## [0.29.5]
+
+### Added
+
+- Scores produced when a metric raises an exception now carry
+  `metadata["metric_error"] = True` (in `evaluate`, `a_evaluate` and
+  `evaluate_batch_metrics`), so consumers can tell an execution failure from a
+  genuinely low score without parsing the `Metric raised: ...` reason text.
+  Score values and reasons are unchanged; custom sinks that forward score
+  metadata will see the new key.
+
+## [0.29.4]
+
+### Fixed
+
+- `_graph_simulate` now routes `graph.resolve_next()` on the post-elicitation
+  reply instead of the stale pre-approval `assistant_msg`. For mutating tool
+  calls (e.g. `harness_create`/`harness_update`) the pre-approval message
+  carries no text — only `tool_calls` — so a `.+` edge never matched,
+  `resolve_next` returned `None`, and the scripted node re-sent its user
+  message instead of advancing, producing duplicate scripted turns in
+  production conversation runs.
+
+### Added
+
+- **HTTP target diagnostics**: `HttpTarget` and `StreamingHttpTarget` report
+  authentication (`401`/`403`/`407`), request/body (`400`/`405`/`409`/`415`/`422`),
+  transport (DNS, connection refused, TLS, timeout), remote `5xx`, response-parse,
+  and missing response-path failures. Statuses outside those sets keep the numeric
+  code and a bounded body without a guessed cause. Likely-cause text is advisory.
+  `strict_onboarding=True` raises when the primary response selector matches
+  nothing; the default still returns an empty output. `record_diagnostics=True`
+  attaches a redacted `HttpDiagnostic` (method, final URL, rendered body, header
+  names, non-secret header values, header provenance, response status, redacted
+  response headers, truncated response body, and extracted value) on the target,
+  on `TargetInvocationError.diagnostic`, and at
+  `EvalCase.metadata["http_diagnostic"]`. Credential headers and
+  environment-sourced values are redacted by provenance, including when the same
+  value is repeated in a body field.
+
+## [0.29.2]
+
+### Changed
+
+- `HarnessSseElicitationAdapter` and `ElicitationSimulator` move from the
+  unshipped `examples/` directory into the installable package, at
+  `harness_evals.conversation.adapters.harness_sse` (also re-exported from
+  `harness_evals.conversation`). The adapter previously only reached
+  downstream consumers that vendored or imported `examples/` directly, which
+  the published wheel never includes (`pyproject.toml`'s `packages` config
+  ships only `src/harness_evals`). **Breaking:** `examples/harness_sse_elicitation_adapter.py`
+  no longer exists — eval YAMLs using
+  `plugins: [examples.harness_sse_elicitation_adapter]` must drop that
+  `plugins` entry; `harness_sse` is now registered automatically on import
+  of `harness_evals.conversation`, so no `plugins` entry is needed for it at
+  all. Downstream consumers still referencing the old plugin path (at least
+  the `ai-evals` `qpe-evals-library` local-run templates) need updating
+  separately.
+
+## [0.29.1]
+
+### Changed
+
+- Added test coverage for Group evidence assembly, Group metric admission, and
+  LLM token usage recording in the evaluation runner. No runtime behavior
+  changes.
+
+## [0.29.0]
+
+### Added
+
+- `ToolUseMetric` supports online Trace and Span evaluation when sufficient
+  conversation and tool-call evidence is present.
+
+## [0.28.1]
+
+### Fixed
+
+- Hallucination admission rejects malformed consumed references even when a
+  valid alternative exists, while preserving absent and known-empty alternatives.
+- Schema admission distinguishes schema positions from property names and
+  literal data, accepting properties named `$ref` while validating nested local
+  references without external I/O.
+- MCP trace completeness admission requires known argument objects for expected
+  and actual calls when comparisons are needed. `{}` means observed no arguments;
+  `None` remains unknown. Empty expected traces and legacy direct scoring retain
+  their existing behavior.
+
+## [0.28.0]
+
+### Added
+
+- Versioned JSON configured-metric contracts, catalog JSON discovery, and pure
+  resolution/admission APIs separating possible configurations from selected
+  metric requirements and actual evidence readiness.
+- Shared mode, scope, execution, alternative/nested evidence, and known-empty
+  validation with structured payload-safe rejection and warning reasons. No
+  provider construction, external code loading, or scorer execution is needed.
+- Explicit initial Group admission for reviewed tool comparisons and per-turn
+  telemetry, subject to capture, ownership, ordering, and usable-evidence checks.
+  Other Group configurations remain excluded; existing runners are not changed
+  to enforce the opt-in gate automatically.
+
+### Fixed
+
+- Configuration-specific declarations for hallucination reference alternatives,
+  structural path fallback, and composite literal/absence semantics.
+- Decision correctness configuration and expected-value validation now fail
+  before provider calls, sharing pure validators with scoring.
+- Composite declarations preserve alternative requirements across child metrics
+  instead of flattening them into an inaccurate field requirement.
+- Admission distinguishes unknown tool arguments from observed empty objects,
+  rejects malformed turn telemetry and unusable composite weights, and blocks
+  order-sensitive comparisons when execution order is not established.
+- Identified span-derived tool results preserve their execution association
+  without introducing false source-message identity ambiguity.
+- Regex scoring and input projection follow current mutable configuration
+  rather than stale constructor state.
+
+## [0.27.0]
+
+### Added
+
+- A pure bounded Group adapter, `traces_to_group_eval_case()`, for 2–64
+  already-selected captured traces. It returns typed conversation/tool evidence
+  and payload-free coverage diagnostics without invoking a target or provider.
+- Trace-scoped capture identity, causal ordering, explicit tool-result
+  association, nonoverlapping observed usage, and explicit authored expectations.
+  Group input/output remain empty placeholders; members never become `runs`.
+- Full/selective projection, telemetry validation, partial-capture, concurrency,
+  and tool-association regressions. Existing Trace/Span adaptation is unchanged.
+- Public usage documentation and contributor invariants. Group metric eligibility
+  and scheduling remain disabled.
+
+## [0.26.1]
+
+### Fixed
+
+- Trace adaptation tolerates non-object attributes and ignores invalid token,
+  cost, and duration telemetry without crashing or truncating fractional token
+  counts. Valid token dimensions and observed zeroes remain available in both
+  full and selective adaptation; invalid telemetry remains unobserved.
+- Trace latency uses the latest observed span end, including overlapping
+  parents, rather than the end of the last-starting span. Invalid timestamps
+  no longer inflate latency, and missing durations are not fabricated as zero.
+- Document trace/span projection, applicability limits, telemetry validation,
+  and the tag-triggered release workflow.
+
+## [0.26.0]
+
+### Added
+
+- **Metric input declarations**: metrics declare the `EvalCase` fields they
+  read with a class-level `eval_inputs = MetricInputs(required=..., optional=...)`.
+  Every built-in metric declares its inputs; metrics configured by field paths
+  or flags (decision primitives, composites, structural similarity,
+  hallucination references) derive them per instance. Undeclared metrics, and
+  subclasses that override a concrete scoring method without declaring
+  `eval_inputs`, are treated as reading every field. `WebhookMetric` accepts
+  `eval_inputs=` to declare what a custom `payload_fn` reads.
+- **Selective trace adaptation**: pass metrics to `spans_to_eval_case()` or
+  `spans_to_eval_case_for_span()` to materialize only the fields their
+  `eval_inputs` name; callers that omit metrics receive every field.
+  `TRACE_INPUTS` lists the fields trace adapters can supply.
+- **Metric applicability**: `BaseMetric.applicability` reports offline/online
+  modes and online trace/span/group scopes from the instance's required inputs.
+  Catalog entries describe possible support across valid configurations;
+  `catalog_applicability` can override discovery metadata without changing
+  instance eligibility. Trace adapters serve trace and span scopes; group is
+  reserved until grouped-trace adaptation is added.
+- `CatalogEntry` gains `eval_inputs` and `applicability` fields with defaults, so
+  existing constructions remain valid.
+
+### Fixed
+
+- Catalog mode/scope filters no longer hide configurable metrics that support
+  online evaluation, including negated checks, hallucination reference flags,
+  structural field paths, and composite checks. Configured instances retain
+  their own input requirements.
+- Selective trace adaptation reconciles aggregate tool calls against the same
+  concrete calls and message-level intents as full adaptation. Adding an
+  unrelated metric no longer changes another metric's tool evidence or score.
+- Configuration-derived inputs preserve explicit subclass declarations even
+  when they reuse the parent's `MetricInputs` object.
+- Clarify that scope applicability describes source capabilities, not usable
+  values on an individual case. Empty, unrequested output is not a blanket
+  skip signal for telemetry-only evaluations.
+
+## [0.25.6]
+
+### Fixed
+
+- Require `certifi>=2026.10.19` so installs using network-capable extras do not
+  resolve a CA bundle affected by the eMudhra intermediate compromise.
+
 ## [0.25.5]
 
 ### Added

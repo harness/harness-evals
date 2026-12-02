@@ -4,11 +4,18 @@ from __future__ import annotations
 
 from harness_evals._async_compat import _run_async
 from harness_evals.core.eval_case import EvalCase
-from harness_evals.core.metric import BaseMetric, Dimension
+from harness_evals.core.metric import BaseMetric, Dimension, MetricInput, MetricInputs
 from harness_evals.core.score import Score
 from harness_evals.decision.base import BaseDecisionProvider
 from harness_evals.decision.types import ChoiceQuestion
-from harness_evals.metrics.decision._common import _MISSING, resolve_mode, resolve_state, score_choice
+from harness_evals.metrics.decision._common import (
+    _MISSING,
+    decision_inputs,
+    resolve_mode,
+    resolve_state,
+    score_choice,
+    validate_expected,
+)
 
 
 class ChoiceMetric(BaseMetric):
@@ -21,6 +28,8 @@ class ChoiceMetric(BaseMetric):
     self-reported confidence in the selection — a calibration signal, not a
     pass/fail judgment.
     """
+
+    eval_inputs: MetricInputs = MetricInputs(required={MetricInput.OUTPUT}, optional={MetricInput.EXPECTED})
 
     def __init__(
         self,
@@ -40,6 +49,7 @@ class ChoiceMetric(BaseMetric):
         self.criteria = criteria
         self.state_field = state_field
         self.mode = mode
+        self._configure_inputs(ChoiceMetric, decision_inputs(state_field, mode))
 
     def measure(self, eval_case: EvalCase) -> Score:
         return _run_async(self.a_measure(eval_case))
@@ -56,10 +66,11 @@ class ChoiceMetric(BaseMetric):
 
         effective_mode = resolve_mode(self.mode, eval_case.expected)
         question = ChoiceQuestion(instructions=self.instructions, criteria=self.criteria)
+        validate_expected(question, effective_mode, eval_case.expected)
         response = await self.provider.a_ask(state, {self.name: question})
         answer = response.answers[self.name]
 
-        value, metadata = score_choice(answer, effective_mode, eval_case.expected)
+        value, metadata = score_choice(answer, effective_mode, eval_case.expected, self.criteria)
         metadata.update(
             {
                 "model": response.model,

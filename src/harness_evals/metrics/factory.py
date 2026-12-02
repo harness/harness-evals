@@ -18,14 +18,19 @@ import os
 import types
 from pathlib import Path
 from typing import Any, get_args, get_origin, get_type_hints
+from weakref import WeakSet
 
 from harness_evals import BaseMetric, Dimension, EvalCase, Score
 from harness_evals.catalog import catalog
+from harness_evals.core.metric import MetricInputs
 from harness_evals.decision.base import BaseDecisionProvider
+from harness_evals.llm.base import _retry_kwargs
 from harness_evals.llm.openai_embedding import OpenAIEmbedding
 from harness_evals.metrics import AnswerCorrectnessMetric, GEvalMetric, RubricJudgeMetric
 
 logger = logging.getLogger("harness_evals.metrics.factory")
+
+_FACTORY_COMPOSITE_CLASSES: WeakSet[type[BaseMetric]] = WeakSet()
 
 # Legacy option names supported by earlier metric configuration schemas.
 # Translate only values whose semantics remain unambiguous.
@@ -138,6 +143,11 @@ def build_metric(
     Raises ValueError if type is unknown or config is invalid.
     """
     effective_config = normalize_metric_config(metric_type, config, entry_config)
+    metadata = effective_config.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("max_retries") is not None:
+        _retry_kwargs(metadata["max_retries"])
+        if metric_type not in ("llm", "ai_judge", "embedding", "composite"):
+            raise ValueError(f"max_retries cannot configure metric type {metric_type!r}")
 
     if metric_type in ("llm", "ai_judge"):
         metric = _build_llm_metric(effective_config, score_name, threshold)
@@ -171,9 +181,18 @@ def merge_metric_config(
 
     Top-level keys are merged shallowly. The nested ``options`` dict is merged
     one level deeper so partial per-entry overrides do not discard base options.
+    An explicit base ``metadata.max_retries`` survives a metadata replacement
+    unless the entry explicitly overrides it.
     """
     override = entry_config or {}
     effective = {**base_config, **override}
+
+    base_metadata = base_config.get("metadata")
+    if isinstance(base_metadata, dict) and base_metadata.get("max_retries") is not None and "metadata" in override:
+        override_metadata = override["metadata"]
+        if not isinstance(override_metadata, dict):
+            raise ValueError("entry metadata must be a mapping when base max_retries is configured")
+        effective["metadata"] = {"max_retries": base_metadata["max_retries"], **override_metadata}
 
     base_options = base_config.get("options")
     override_options = override.get("options")
@@ -461,7 +480,10 @@ def _validate_constructor_options(
 def build_llm_provider(config: dict[str, Any]) -> Any:
     """Instantiate the correct LLM provider from config metadata."""
     metadata = config.get("metadata", {})
+    retry_kwargs = _retry_kwargs(metadata.get("max_retries"))
     if metadata.get("llm") is not None:
+        if retry_kwargs:
+            raise ValueError("max_retries cannot configure a pre-built llm")
         return metadata["llm"]
     provider = metadata.get("provider", "openai")
     model = metadata.get("model", "gpt-4o-mini")
@@ -472,6 +494,7 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
     # when explicitly configured so e.g. BedrockOpenAILLM's 8192 default applies for gpt-oss judges.
     max_tokens: int | None = int(metadata["max_tokens"]) if metadata.get("max_tokens") is not None else None
     token_kwargs: dict[str, Any] = {"max_tokens": max_tokens} if max_tokens is not None else {}
+    token_kwargs.update(retry_kwargs)
 
     use_gateway = _uses_llm_gateway(metadata, provider)
     gateway_path = metadata.get("llm_gateway_path", "/llm-gw/v1")
@@ -589,13 +612,14 @@ def build_embedding_provider(metadata: dict[str, Any]) -> OpenAIEmbedding:
     5. ``provider == "anthropic"`` (direct or bedrock) — Anthropic has no embeddings API.
        Raises a clear error directing the user to set ``embedding_api_key`` on the metric config.
     """
+    retry_kwargs = _retry_kwargs(metadata.get("max_retries"))
     embedding_api_key = metadata.get("embedding_api_key")
     embedding_model = metadata.get("embedding_model") or "text-embedding-3-small"
 
     # 1. Explicit per-metric embedding credential — always wins.
     # Targets platform.openai.com directly; no base_url needed.
     if embedding_api_key:
-        return OpenAIEmbedding(api_key=embedding_api_key, model=embedding_model)
+        return OpenAIEmbedding(api_key=embedding_api_key, model=embedding_model, **retry_kwargs)
 
     provider = metadata.get("provider", "openai")
 
@@ -620,6 +644,7 @@ def build_embedding_provider(metadata: dict[str, Any]) -> OpenAIEmbedding:
             "api_key": api_key,
             "base_url": base_url,
             "gateway_path": gateway_path,
+            **retry_kwargs,
         }
         for key in ("x_source", "x_source_class"):
             if metadata.get(key) is not None:
@@ -641,12 +666,12 @@ def build_embedding_provider(metadata: dict[str, Any]) -> OpenAIEmbedding:
                 "Bedrock OpenAI embedding requires an API key (the Bedrock bearer token). "
                 "Ensure the judge connector key is decrypted and available in metric metadata."
             )
-        return OpenAIEmbedding(api_key=api_key, base_url=base_url, model=embedding_model)
+        return OpenAIEmbedding(api_key=api_key, base_url=base_url, model=embedding_model, **retry_kwargs)
 
     # 4. Direct OpenAI — use the judge key.
     if provider == "openai":
         api_key = metadata.get("api_key")
-        kwargs = {"model": embedding_model}
+        kwargs: dict[str, Any] = {"model": embedding_model, **retry_kwargs}
         if api_key:
             kwargs["api_key"] = api_key
         try:
@@ -945,6 +970,8 @@ def _build_composite_metric(
 ) -> BaseMetric:
     sub_configs = config.get("metrics", [])
     aggregation = config.get("aggregation", "average")
+    metadata = config.get("metadata")
+    retry_kwargs = _retry_kwargs(metadata.get("max_retries")) if isinstance(metadata, dict) else {}
 
     if not sub_configs:
         raise ValueError("Composite metric must have at least one sub-metric")
@@ -960,6 +987,13 @@ def _build_composite_metric(
 
         sub_type = ref_config.get("type")
         sub_config = ref_config.get("config") or {}
+        if retry_kwargs and sub_type in ("llm", "ai_judge", "embedding", "composite"):
+            sub_metadata = sub_config.get("metadata", {})
+            if not isinstance(sub_metadata, dict):
+                raise ValueError("child metadata must be a mapping when composite max_retries is configured")
+            sub_config = {**sub_config, "metadata": {**retry_kwargs, **sub_metadata}}
+        elif retry_kwargs and sub_type in ("code", "decision"):
+            raise ValueError(f"composite max_retries cannot configure metric type {sub_type!r}")
         if sub_type:
             sub_metric = build_metric(
                 sub_type, sub_config, score_name=ref, suite_path=suite_path, allow_code_loading=allow_code_loading
@@ -981,6 +1015,7 @@ def _build_composite_metric(
             self.sub_metrics = sub_metrics
             self.weights = weights
             self.aggregation = aggregation
+            self.eval_inputs = MetricInputs.union(*(metric.eval_inputs for metric in sub_metrics))
 
         def _build_score(
             self,
@@ -1055,6 +1090,7 @@ def _build_composite_metric(
                 return self._build_score(sub_scores, sub_weights, sub_details)
             return asyncio.run(self.a_measure(eval_case))
 
+    _FACTORY_COMPOSITE_CLASSES.add(CompositeMetric)
     return CompositeMetric()
 
 

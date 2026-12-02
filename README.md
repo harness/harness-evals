@@ -6,6 +6,10 @@ Every metric produces a normalized `Score` (0.0–1.0). Pass/fail is determined 
 
 ## Install
 
+Requires Python 3.11 or newer. The `cost` and `all` extras install LiteLLM on
+Python 3.11–3.15. On Python 3.16 or newer, provider-reported costs remain
+available, but LiteLLM-based cost estimation requires a separate installation.
+
 ```bash
 pip install harness-evals            # core only
 pip install harness-evals[llm]       # + LLM-judged metrics (OpenAI, Anthropic)
@@ -126,6 +130,26 @@ judge_llm: {provider: openai, name: gpt-4o, api_key: "${JUDGE_KEY}"}
 ```
 
 If no `api_key` is specified, the provider falls back to its default env var (e.g. `OPENAI_API_KEY`).
+
+For OpenAI, Anthropic, their Bedrock variants, and the Harness LLM gateway, set
+`max_retries: 0` on `judge_llm` to disable automatic retries in the underlying SDK client.
+Alternatively, pass `max_retries=0` to those provider constructors, or set
+`metadata.max_retries` when using `build_llm_provider` or `build_metric`. The same
+metadata setting applies to factory-built OpenAI-compatible embeddings. The value
+must be a nonnegative integer; omitting it or setting it to `null` preserves the
+client SDK's default. Entry metadata retains a base retry setting unless it explicitly
+overrides it; composite metrics pass the setting to nested judge and embedding
+metrics. A child's explicit value (including `null`) overrides its parent. Composites
+inherit only `max_retries`, not credentials or other metadata; other metadata retains
+its existing replacement behavior.
+
+A factory metric with a pre-built judge rejects `max_retries`; configure that judge
+independently. For `answer_correctness`, the factory cannot currently set a separate
+retry policy for its embedding client when using a pre-built judge. A composite with
+an explicit retry setting also rejects code and decision metrics, whose clients it
+cannot configure. This setting does not control retries inside a gateway or ensure
+billing usage is reported for every request. The separate Harness AI chat provider
+uses HTTPX without a configured retry transport.
 
 ## Usage
 
@@ -384,12 +408,10 @@ message metadata, the simulator generates a continuation payload and calls the
 agent again until the turn completes or `max_elicitation_rounds` is reached.
 
 Configure the target explicitly for your agent's event names and request body
-shape. Load the adapter via ``plugins`` when using Harness SSE elicitation:
+shape. ``harness_sse`` is registered automatically on import of
+``harness_evals.conversation`` — no ``plugins`` entry is needed:
 
 ```yaml
-plugins:
-  - examples.harness_sse_elicitation_adapter
-
 conversation:
   elicitation_adapter: harness_sse
 ```
@@ -410,7 +432,7 @@ conversation:
   max_turns: 1
   max_elicitation_rounds: 6
   simulator_llm: {provider: openai, name: gpt-4o-mini}
-  # elicitation_adapter: harness_sse   # requires examples.harness_sse_elicitation_adapter plugin
+  # elicitation_adapter: harness_sse   # registered automatically; no plugin needed
 
 dataset: ./examples/harness-agent.goldens.jsonl
 
@@ -567,6 +589,216 @@ from harness_evals.importers.otel import OTELEvalCaseSource
 ec = OTELEvalCaseSource.from_spans(collected_spans)
 scores = evaluate(ec, metrics=[...])
 ```
+
+#### Adapt assembled trace or span rows
+
+For flat span rows with `attributes` dictionaries or JSON-encoded objects, use the trace
+adapter directly. Pass configured metrics to materialize their declared inputs:
+
+```python
+from harness_evals.adapters.trace import spans_to_eval_case
+from harness_evals.metrics import LatencyMetric, TokenCostMetric
+
+metrics = [LatencyMetric(), TokenCostMetric()]
+ec, warnings = spans_to_eval_case(collected_spans, metrics=metrics)
+scores = evaluate(ec, metrics=metrics)
+```
+
+Use `spans_to_eval_case_for_span(spans, span_id, metrics=metrics)` for a subtree.
+Omitting `metrics` materializes every supported field; `metrics=[]` requests no
+fields. Span-scoped cases retain their span association even when metadata is
+not requested. This adapter is separate from `OTELEvalCaseSource` hydration.
+
+- Non-object or malformed `attributes` are treated as absent.
+- Token counts must be non-negative integers (including integral numbers and
+  decimal integer strings). Booleans, fractional counts, and non-finite values
+  are ignored; valid input/output dimensions remain usable independently.
+- Cost and duration must be finite, non-negative numbers. Missing or invalid
+  telemetry stays `None`; an observed zero stays zero. Child-span costs take
+  precedence over rolled-up root costs to avoid counting both.
+- Trace latency uses the earliest valid start and latest observed span end,
+  not the end of the last-starting span. Missing durations are not invented;
+  a reported root duration also bounds latency from below when its timestamp is
+  missing or invalid.
+
+A metric's `eval_inputs` describes field dependencies, and `applicability`
+reports source capability, **not** whether a particular trace has usable values.
+Inspect adapter warnings and each metric's missing-data behavior. Empty output
+is not a blanket skip signal: telemetry-only metrics need no answer text.
+Trace and Span metric scopes are supported. The bounded Group assembly API below
+is separate; it does not enable Group metric eligibility or scheduling.
+
+#### Assemble a bounded Group from captured traces
+
+`traces_to_group_eval_case()` accepts **2–64 already-selected member traces**.
+It is a pure local adapter: no discovery, membership selection, network calls,
+target execution, or model-context fitting. The member bound is not a bound on
+span count, bytes, or model tokens; oversized input is never silently truncated.
+
+```python
+from harness_evals.adapters import GroupTrace, traces_to_group_eval_case
+
+members = [
+    GroupTrace(trace_id="first", spans=[{
+        "span_id": "generation", "start_timestamp": 1, "duration_ms": 10,
+        "attributes": {"gen_ai.output.messages": [
+            {"id": "answer", "role": "assistant", "content": "First answer"},
+        ]},
+    }]),
+    GroupTrace(trace_id="second", spans=[{
+        "span_id": "generation", "start_timestamp": 2, "duration_ms": 10,
+        "attributes": {"gen_ai.output.messages": [
+            {"id": "answer", "role": "assistant", "content": "Second answer"},
+        ]},
+    }]),
+]
+assembly = traces_to_group_eval_case(members)
+case = assembly.case
+assert case.input == case.output == ""
+assert case.runs is None
+assert [message.content for message in case.messages] == ["First answer", "Second answer"]
+```
+
+- The conversation is in typed `case.messages`, with actual execution evidence
+  in `case.tool_calls`. Empty `input`/`output` are schema placeholders, **not** a
+  synthesized prompt or final answer. No Group latency, expected answer, retry
+  count, confidence, or repeated runs are invented.
+- Roles, empty/tool-only messages, legitimate repeated text, and supported
+  per-message telemetry/retrieval data are retained. Duplicate capture is
+  removed only with a trace-scoped span/message identity. Missing identity
+  retains uncertain occurrences and produces an ambiguity diagnostic; conflicting
+  captures with the same identity raise a payload-safe `GroupInputError`.
+- Tool links use explicit call IDs or an unambiguous structural association,
+  never just tool names, arguments, or the most recent assistant message.
+  Ambiguous results remain visible without being assigned to an arbitrary call.
+  Cycles and partial trees are reported rather than represented as complete.
+- Token and cost values use the same validation as Trace adaptation. Totals are
+  **observed nonoverlapping subtotals**, not evidence of complete usage. A valid
+  descendant report excludes an ancestor rollup independently for each usage
+  dimension. Unresolvable overlap is excluded and reported. Missing remains
+  `None`; an observed zero remains zero. No prices or costs are estimated.
+- `capture_complete=None` (the default) means unknown capture. An explicit source
+  assertion of `True` can establish known absence (`[]`), but observed structural
+  contradictions downgrade it. Connected spans alone never establish complete
+  capture. Typed `assembly.diagnostics` contains only counts and fixed issue
+  codes; source payloads and identifiers stay out of diagnostics and exceptions.
+- Pass configured `metrics=` to materialize required **and optional** fields.
+  Omit it for all supported fields; `metrics=[]` returns placeholders only.
+  Canonical evidence and diagnostics are computed before projection, so adding
+  unrelated metrics cannot change another metric's evidence. Unknown custom
+  declarations fall back to full materialization. This saves materialization,
+  not parsing or canonical-assembly work.
+- `GroupAuthoredData` optionally supplies explicit `expected_tools`,
+  `expected_tool_calls`, `metadata`, and `tags`; these are copied, never inferred
+  from actual calls. Do not place raw grouping values or sensitive data in labels.
+- Assembly is **not metric admission**: do not run single-response metrics against
+  the empty placeholders. Use the opt-in configured admission gate below for
+  explicitly reviewed Group configurations and actual-input sufficiency.
+
+#### Resolve configured contracts before admitting metrics
+
+Catalog discovery describes **possibilities**, not permission to run a selected
+configuration. Use `entry.to_dict()` for JSON catalog metadata and
+`entry.configured_contract(options)` (or `resolve_metric_contract(kind, options)`)
+for a versioned, JSON-serializable configured contract:
+
+```python
+from harness_evals import EvalCase
+from harness_evals.validation import resolve_metric_contract, validate_metric
+
+contract = resolve_metric_contract("latency", {"max_ms": 2000})
+case = EvalCase(input="", output="", latency_ms=0)
+decision = validate_metric(contract, case)
+assert decision.ready
+```
+
+Resolution accepts **constructor-style metric options**, not factory envelopes or
+provider metadata. Merge per-entry overrides and apply SDK option normalization
+first. To describe an existing metric, use `describe_configured_metric(metric)`.
+Neither API constructs network providers, loads custom code, or runs scorers.
+Unknown/custom or unreviewed configurations fail closed in this new API.
+
+- Contracts distinguish required/optional fields and alternative input groups
+  from nested, configuration-specific evidence requirements. Use `to_dict()` /
+  `ConfiguredMetricContract.from_dict()` for JSON snapshots (`schema_version=1`).
+- `ValidationContext` selects offline/online mode, online scope, and case,
+  dataset, or repeated-run execution. Dataset metrics require labeled cases;
+  related Group members are not repeated runs. Resource availability can be
+  asserted explicitly; omitted resource checks produce a warning, not a claim
+  that credentials or network access were verified.
+- `validate_metric(contract, context=...)` checks eligibility only and never
+  reports `ready=True`. Supply actual evidence for readiness. Missing values,
+  malformed values, and known-empty values are different: `tool_calls=[]` can
+  be valid evidence; `tool_calls=None` cannot establish that no calls occurred.
+- `tool_use` supports online Trace and Span scopes. It requires at least two
+  valid conversation messages and one observed top-level or message-level tool
+  call before scoring.
+- Alternatives, structural fallback paths, enabled reference sources,
+  decision labels, composite operators, and assistant-turn evidence are checked
+  without invoking a provider or computing a quality score. Hallucination
+  admission rejects malformed consumed references even when another reference
+  source is valid; absent or known-empty sources can still use a valid alternative.
+  Schema checks follow schema positions and local references, not literal data
+  or property names such as `$ref`, and never fetch external references.
+- Decisions expose stable reason codes, severity, static messages, and safe
+  requirement coordinates through `decision.to_dict()`. Payloads, source IDs,
+  configured paths, and exception strings are not echoed in reasons.
+- Initial Group admission is explicitly reviewed for tool correctness, tool
+  selection, tool argument matching without missing-data skips, MCP trace
+  completeness, turn latency, and turn token cost. Tool comparisons require
+  complete, unambiguous capture; order-sensitive comparisons require reliable
+  ordering, not identifier-based tie-breaking. Greedy subset argument pairing
+  also requires established ordering. Turn telemetry may admit missing
+  measurements with warnings, but malformed consumed values are rejected.
+- In every scope, tool argument matching and nonempty MCP trace comparisons
+  require argument objects on both actual and expected calls: `{}` means
+  observed no arguments; `None` means unknown. MCP expected entries with unknown
+  arguments are invalid configurations; unknown actual arguments fail evidence
+  validation. An empty expected trace needs no argument comparison, but still
+  requires observed tool calls (including `[]`). Legacy direct MCP scoring is
+  unchanged and can match two `None` inputs; use admission before scoring when
+  argument equality must be verified.
+- Weighted composites require finite positive configured and remaining active
+  weight. A legitimate zero quality score remains usable evidence; zero total
+  weight does not.
+
+For Group, pass the diagnostics associated with the actual assembly:
+
+```python
+from harness_evals.validation import ValidationContext
+
+contract = resolve_metric_contract("tool_correctness", {"mode": "exact"})
+context = ValidationContext(mode="online", scope="group", group_diagnostics=assembly.diagnostics)
+decision = validate_metric(contract, assembly.case, context=context)
+```
+
+The tool comparison also needs explicit authored expectations, for example via
+`GroupAuthoredData(expected_tools=[])`; the actual observed empty list remains
+valid only with sufficient capture assertions. Other Group metrics stay excluded;
+empty Group `input`/`output` do not unlock single-answer metrics.
+
+**Integration ownership:** backend services should resolve contracts server-side,
+validate again immediately before scoring, and return the SDK decisions/reasons.
+Frontends should display those results rather than maintain another metric matrix.
+Existing runners do not automatically enforce this opt-in API. Do not trust a
+client-supplied contract as authorization, and re-resolve stored contracts when
+the configuration or SDK version changes. The legacy `applicability` property is
+still a source-capability hint, not the actual-evidence gate.
+
+Admission checks the selected contract, mode/scope/execution and explicit resource
+assertions before reading evidence. Group diagnostics are checked before nested
+rules, and projected messages/calls must match their diagnostic counts. The result
+flags describe the checks actually performed:
+
+| Result | `eligible` | `evidence_checked` | `ready` |
+| --- | --- | --- | --- |
+| Contract/context rejected | false | false | false |
+| Context admitted, no evidence supplied | true | false | false |
+| Evidence checked and rejected | false | true | false |
+| Evidence admitted, with or without warnings | true | true | true |
+
+Use `ready` immediately before scoring. A context-only success is not permission
+to score an unchecked case; warnings do not turn usable evidence into a rejection.
 
 Time-window listing and session merge are generic (`lookback_days`,
 `group_by=session_id`). Pass any `TraceCatalog` to list traces; Langfuse is one
@@ -930,12 +1162,29 @@ Registered metrics appear in `catalog()` and are referenceable by `kind:` in YAM
 ```bash
 git clone git@github.com:harness/harness-evals.git
 cd harness-evals
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[all,dev]"
-ruff check src/ tests/          # lint
-ruff format --check src/ tests/ # format
-pytest tests/ -v                # test
+pip install poetry
+poetry install --all-extras --with dev
+poetry run ruff check src/ tests/
+poetry run ruff format --check src/ tests/
+poetry run pytest tests/ -v
 ```
+
+The developer dependencies are a Poetry group, not a pip extra. Both
+`.github/workflows/ci.yml` and the test job in `.github/workflows/publish.yml`
+run on **Python 3.11–3.15**. They verify a standalone `all` extra installation
+before installing all extras and developer dependencies. To match
+the workflow test command, run
+`poetry run pytest tests/ -v --ignore=tests/sinks/test_sinks.py` for each version;
+keep the full-suite command above as an additional local check.
+
+Before a release, run `poetry check` and `poetry run python -m build`. The latter
+uses an isolated build environment, like the publish workflow. Verify the built
+wheel's public imports and metadata without importing the source checkout.
+Publishing is triggered only by a `v*.*.*` tag whose version matches
+`pyproject.toml`; a version bump or merge does not publish. Every release version
+also needs a matching `CHANGELOG.md` entry. Do not create a release tag or publish
+as part of ordinary local validation; local checks do not verify PyPI publishing
+permissions or trusted-publisher configuration.
 
 ## References
 

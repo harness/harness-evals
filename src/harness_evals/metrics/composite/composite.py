@@ -6,8 +6,9 @@ from typing import Any
 
 import yaml
 
+from harness_evals.applicability import applicability_for_inputs
 from harness_evals.core.eval_case import EvalCase
-from harness_evals.core.metric import BaseMetric, Dimension
+from harness_evals.core.metric import BaseMetric, Dimension, MetricInput, MetricInputs
 from harness_evals.core.score import Score
 from harness_evals.metrics.composite._combine import fold_sub_scores
 from harness_evals.metrics.composite.operators import OPERATORS, OperatorError
@@ -15,9 +16,58 @@ from harness_evals.utils.path import extract_path
 
 logger = logging.getLogger(__name__)
 
+# Only these operators reject absent operands. The remaining operators score
+# absence directly, so their operands must still be projected but are optional.
+_REQUIRED_OPERATOR_PATHS: dict[str, tuple[str, ...]] = {
+    "deep_diff": ("output_field", "expected_field"),
+    "json_schema": ("field",),
+    "list_field_match": ("field", "expected_field"),
+    "unique_ratio": ("field",),
+}
+_OPTIONAL_OPERATOR_PATHS: dict[str, tuple[str, ...]] = {
+    "field_exists": ("field",),
+    "equals": ("field", "expected_field"),
+    "contains": ("field",),
+    "contains_all": ("field",),
+    "count_match": ("field", "expected_field"),
+    "regex_match": ("field",),
+    "range": ("field",),
+    "length": ("field",),
+}
+
+
+def _sub_score_inputs(sub_scores: list[dict[str, Any]]) -> MetricInputs:
+    """Output is always parsed; each sub-check reads the paths its operator names."""
+    required = ["output"]
+    optional = ["expected"]
+    for sub in sub_scores:
+        check = sub["check"]
+        operator = check["type"]
+        if operator not in _REQUIRED_OPERATOR_PATHS and operator not in _OPTIONAL_OPERATOR_PATHS:
+            return MetricInputs.unknown()
+        for key in _REQUIRED_OPERATOR_PATHS.get(operator, ()):
+            if path := check.get(key):
+                skippable = key == "field" and sub.get("skip_when_missing", False)
+                (optional if skippable else required).append(path)
+        for key in _OPTIONAL_OPERATOR_PATHS.get(operator, ()):
+            if operator == "equals" and key == "expected_field" and "value" in check:
+                continue
+            if path := check.get(key):
+                optional.append(path)
+            elif operator == "field_exists":
+                # Its empty path reads the entire case, not a single field.
+                return MetricInputs.unknown()
+        if sub.get("skip_when_missing") and (path := check.get("field")):
+            optional.append(path)
+    return MetricInputs.from_paths(required=required, optional=optional)
+
 
 class CompositeMetric(BaseMetric):
     """Declarative composite metric supporting weighted sub-checks."""
+
+    # Every instance derives its inputs from its sub-checks' paths.
+    eval_inputs: MetricInputs = MetricInputs.unknown()
+    catalog_applicability = applicability_for_inputs(MetricInputs(required={MetricInput.OUTPUT}))
 
     def __init__(
         self,
@@ -36,6 +86,7 @@ class CompositeMetric(BaseMetric):
                 raise ValueError(f"sub_scores[{i}] ({sub['name']}) check missing required 'type' key")
         self.sub_scores = sub_scores
         self.output_format = output_format.lower()
+        self._configure_inputs(CompositeMetric, _sub_score_inputs(sub_scores))
 
     def _parse(self, value: Any) -> Any:
         if not isinstance(value, str):

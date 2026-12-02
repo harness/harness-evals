@@ -19,6 +19,7 @@ import os
 import re
 
 from harness_evals.llm.anthropic import AnthropicLLM
+from harness_evals.llm.base import _retry_kwargs
 from harness_evals.llm.openai import OpenAILLM, _record_openai_usage
 
 
@@ -48,6 +49,7 @@ class BedrockAnthropicLLM(AnthropicLLM):
         aws_region: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
+        max_retries: int | None = None,
     ) -> None:
         try:
             import anthropic  # noqa: F811
@@ -68,6 +70,7 @@ class BedrockAnthropicLLM(AnthropicLLM):
             raise ValueError("No Bedrock API key: pass api_key= or set AWS_BEARER_TOKEN_BEDROCK")
         region = aws_region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
         client_kwargs: dict = {"api_key": bearer}
+        client_kwargs.update(_retry_kwargs(max_retries))
         if region:
             client_kwargs["aws_region"] = region
         self._client = anthropic.AsyncAnthropicBedrock(**client_kwargs)
@@ -153,6 +156,7 @@ class BedrockOpenAILLM(OpenAILLM):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
         try:
             import openai  # noqa: F811
@@ -176,7 +180,7 @@ class BedrockOpenAILLM(OpenAILLM):
         region = aws_region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
         self.aws_region = region
         base_url = f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1"
-        self._client = openai.AsyncOpenAI(api_key=key, base_url=base_url)
+        self._client = openai.AsyncOpenAI(api_key=key, base_url=base_url, **_retry_kwargs(max_retries))
 
     async def generate_json(self, prompt: str, schema: dict, **kwargs: object) -> dict:
         instruction = (

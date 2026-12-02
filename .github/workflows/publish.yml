@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +35,16 @@ jobs:
           restore-keys: |
             poetry-${{ runner.os }}-${{ matrix.python-version }}-
 
-      - name: Install dependencies
+      - name: Install all extra
+        run: poetry sync --only main -E all
+
+      - name: Verify LiteLLM cost estimation
+        env:
+          LITELLM_LOCAL_MODEL_COST_MAP: "True"
+        run: >-
+          poetry run python -c 'from harness_evals.llm.cost import estimate_llm_cost; response = {"model": "gpt-4o", "usage": {"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200}}; assert (estimate_llm_cost(response, model="gpt-4o") or 0) > 0, "LiteLLM cost estimation failed"'
+
+      - name: Install all extras and dev dependencies
         run: poetry install --all-extras --with dev
 
       - name: Lint

@@ -7,6 +7,15 @@ from abc import ABC, abstractmethod
 from harness_evals._async_compat import _run_async
 
 
+def _retry_kwargs(max_retries: int | None) -> dict[str, int]:
+    """Validate an optional client retry limit without overriding SDK defaults."""
+    if max_retries is None:
+        return {}
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise ValueError("max_retries must be a nonnegative integer or None")
+    return {"max_retries": max_retries}
+
+
 class BaseLLM(ABC):
     """Minimal LLM interface for evaluation metrics.
 

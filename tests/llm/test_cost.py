@@ -1,5 +1,6 @@
 """Tests for dynamic LLM cost estimation."""
 
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -34,6 +35,11 @@ class TestEstimateLlmCost:
         )
         response = MagicMock(usage=MagicMock(spec=[]), model="unknown-model-xyz")
         assert estimate_llm_cost(response, model="unknown-model-xyz") is None
+
+    def test_missing_litellm_preserves_embedded_cost(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "litellm", None)
+        assert estimate_llm_cost({"model": "gpt-4o"}) is None
+        assert estimate_llm_cost({"model": "gpt-4o", "cost_usd": 0.0042}) == pytest.approx(0.0042)
 
     def test_uses_litellm_when_available(self, monkeypatch):
         monkeypatch.setattr(

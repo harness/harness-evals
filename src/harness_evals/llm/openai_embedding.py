@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from harness_evals.llm.base import _retry_kwargs
 from harness_evals.llm.embedding import BaseEmbedding
 
 
@@ -21,6 +22,8 @@ class OpenAIEmbedding(BaseEmbedding):
         model: str = "text-embedding-3-small",
         api_key: str | None = None,
         base_url: str | None = None,
+        *,
+        max_retries: int | None = None,
     ) -> None:
         try:
             import openai  # noqa: F811
@@ -32,6 +35,7 @@ class OpenAIEmbedding(BaseEmbedding):
         if not resolved_key:
             raise ValueError("No API key: pass api_key= or set OPENAI_API_KEY")
         client_kwargs: dict = {"api_key": resolved_key}
+        client_kwargs.update(_retry_kwargs(max_retries))
         if base_url:
             client_kwargs["base_url"] = base_url
         self._client = openai.AsyncOpenAI(**client_kwargs)

@@ -4,11 +4,11 @@
 
 **harness-evals** is an open-source AI evaluation framework for LLM agents, prompts, and structured outputs. It provides a `pip install`-able scoring engine with 70+ metrics across deterministic, structural, operational, reliability, predictability, MCP, similarity, LLM-judged, RAG, grounding, safety, agent, conversation, and security categories.
 
-**Core principle**: An eval always produces a `Score`. Every metric is a single class with a `measure()` method.
+**Core principle**: Every applicable metric produces a `Score`. A metric may return `None` to skip a case; skipped results are excluded from aggregation, not converted to failed or zero scores. Every metric is a single class with a `measure()` method.
 
 **Data flow**: `Golden` (authored) + agent output -> `EvalCase` (evaluated) -> `Score` (result)
 
-**Language**: Python 3.10+
+**Language**: Python 3.11+
 **License**: Apache 2.0
 **Package name**: `harness-evals`
 **Import name**: `harness_evals`
@@ -23,7 +23,7 @@ pip install -e ".[langfuse]"      # + Langfuse source/sink
 pip install -e ".[harness]"       # + Harness AI Service LLM provider
 pip install -e ".[benchmarks]"    # + Academic benchmarks (MMLU, GSM8K, HumanEval, etc.)
 pip install -e ".[all]"           # Everything
-pip install -e ".[all,dev]"       # Everything + dev tools
+poetry install --all-extras --with dev  # Everything + the Poetry dev group
 ```
 
 **Build tool**: Poetry via `pyproject.toml` (backend: `poetry-core`)
@@ -45,6 +45,29 @@ pytest tests/ --cov=harness_evals --cov-report=html  # With coverage
 
 **ALWAYS run `pytest tests/ -v` before committing.**
 
+### Workflow parity
+
+Both `.github/workflows/ci.yml` and the publish workflow's test job use Python
+**3.11–3.15**. Test each version in a separate environment with the
+checked-in lockfile and all extras; a newer interpreter or core-only install is
+not a substitute. Before installing all extras, sync and test the `all` extra
+alone; `--all-extras` can mask missing individual-extra lock markers. After Poetry
+changes optional dependencies, re-lock and verify the `cost` and `all` markers.
+Verify LiteLLM-based cost estimation on each version and the missing-LiteLLM
+fallback independently. The `dev` dependencies are a Poetry group, not a pip extra.
+
+```bash
+poetry sync --only main -E all  # Use a disposable virtualenv: removes other packages.
+poetry install --all-extras --with dev
+poetry run ruff check src/ tests/
+poetry run ruff format --check src/ tests/
+poetry run pytest tests/ -v --ignore=tests/sinks/test_sinks.py
+```
+
+The sink exclusion matches the workflows; also retain the full local suite.
+Do not weaken tests or workflow checks to obtain a passing result. Run checks
+without live provider credentials and report any skipped integration tests.
+
 ## Linting & Formatting
 
 ```bash
@@ -58,20 +81,27 @@ Ruff handles both formatting and linting (replaces black + flake8 + isort).
 
 ## Publishing
 
-The package is published automatically via the Harness CI pipeline (`.harness/publish.yaml`) when a version change is detected on `main`.
+The checked-in release workflow is `.github/workflows/publish.yml`. It runs on
+`v*.*.*` tags, tests the package, verifies that the tag matches the version in
+`pyproject.toml`, and publishes to PyPI.
 
-**How it works**: The pipeline compares `version` in `pyproject.toml` at `HEAD` vs `HEAD~1`. If the version changed, it builds and publishes to `harness-pip-internal`.
-
-**You MUST bump the version in `pyproject.toml`** whenever your changes should be released. If you don't bump the version, the package will NOT be published — even if code changes are merged.
+**Bump the package version** for release-worthy changes using `poetry version`.
+A version bump or merge alone does not publish a release; a matching tag is
+also required. Do not create a release tag unless explicitly requested.
 
 ```bash
-# In pyproject.toml, update:
-version = "X.Y.Z"  # Bump this to trigger a publish
+poetry version patch  # or minor/major, according to semver
 ```
 
 Follow semver: patch for fixes, minor for new metrics/features, major for breaking changes.
 Every release version bump must include a matching `CHANGELOG.md` entry that
-summarizes the user-visible changes.
+summarizes the user-visible changes. Before release, run `poetry check` and
+`poetry run python -m build` with build isolation, as in the publish job; do not
+rely only on `--no-isolation` builds. Inspect wheel/source contents and smoke-test
+public imports and metadata outside the checkout. Verify the workflow's version
+guard for the intended tag without creating it. Local checks cannot verify PyPI
+permissions or trusted-publisher configuration; never claim publishing succeeded
+without an actual successful publish job.
 
 ## Git Workflow
 
@@ -88,6 +118,7 @@ summarizes the user-visible changes.
 - Write a test file for every new metric
 - Use async/await for I/O (LLM calls, HTTP) — override `a_measure()` for async metrics
 - Run `ruff check` and `pytest` before committing
+- Update README.md for user-facing documentation and AGENTS.md for agent guidance; do not add files under `docs/`.
 
 ## DON'Ts
 
@@ -110,7 +141,7 @@ harness-evals/
 ├── PLAN.md                          # Full vision spec
 ├── CHANGELOG.md                     # Version history
 ├── LICENSE                          # Apache 2.0
-├── .harness/publish.yaml            # CI pipeline for publishing
+├── .github/workflows/publish.yml    # Tag-triggered release workflow
 │
 ├── src/harness_evals/
 │   ├── __init__.py                  # Public API re-exports
@@ -133,9 +164,15 @@ harness-evals/
 │   │   ├── sink.py                  # BaseSink ABC
 │   │   └── runner.py                # evaluate(), assert_test(), evaluate_cases(), evaluate_dataset()
 │   │
-│   ├── adapters/                    # External trace/span shapes → EvalCase
-│   │   └── trace.py                 # spans_to_eval_case() (+ span-scope variant),
-│   │                                # semconv + Langfuse dialect coalescing
+│   ├── adapters/                    # Captured span/trace/Group evidence → EvalCase
+│   │   ├── trace.py                 # spans_to_eval_case() (+ span-scope variant)
+│   │   ├── group.py                 # Bounded Group API and typed safe diagnostics
+│   │   └── _group.py                # Private canonical Group evidence assembly
+│   │
+│   ├── validation/                  # Opt-in configured metric admission
+│   │   ├── types.py                 # Versioned JSON contracts, context, safe reasons
+│   │   ├── contracts.py             # Reviewed configuration resolution
+│   │   └── evidence.py              # Eligibility and actual-evidence checks
 │   │
 │   ├── metrics/
 │   │   ├── factory.py               # build_metric()/build_llm_provider() — shared
@@ -348,6 +385,121 @@ def test_my_metric_failure():
 
 6. **Run tests** — `pytest tests/ -v`
 
+## Trace Adapter Contracts
+
+- Shared flat-span adaptation lives in `adapters/trace.py`; importer hydration
+  in `importers/otel.py` is a separate path. Do not assume changing one changes
+  the other.
+- Resolve configured metrics before requesting selective adaptation. Both
+  required and optional `eval_inputs` are projected; `metrics=None` requests all
+  fields, while an empty iterable requests none.
+- Applicability is a source-capability check, not proof of usable case values.
+  Do not reject all metrics because output is empty. Group assembly exists,
+  and Group metric compatibility and actual-input checks live in the opt-in
+  `validation` gate. Never infer Group eligibility from field availability or
+  empty placeholders; legacy `applicability` remains only a capability hint.
+- Normalize malformed/non-object attributes without mutating the source row.
+  Validate token dimensions independently before conversion: do not truncate
+  fractions, accept booleans/non-finite values, or replace unknown usage with
+  zero. Preserve genuine zeroes and narrow-column precedence.
+- Costs and durations must be finite and non-negative. Do not sum rolled-up
+  root costs together with observed child costs.
+- Compute trace latency from the latest observed end, not the latest start;
+  overlapping parents can outlive their children. An untimed root's observed
+  duration is still a lower bound on trace latency. Keep missing duration unknown
+  and preserve observed zero duration.
+- Add regressions for full and selective adaptation, invalid/missing/zero
+  telemetry, and span-scoped association. Run `pytest tests/adapters/ -v` plus
+  metric-input/catalog/factory tests, then the full suite before committing.
+
+## Bounded Group Adapter Contracts
+
+- `adapters/group.py` exposes `GroupTrace`, `GroupAuthoredData`, typed diagnostics,
+  and `traces_to_group_eval_case()`; `_group.py` owns private canonical evidence
+  assembly. Keep the public types separate from parsing/graph implementation.
+- Accept 2–64 preselected member traces; never discover, select, truncate, fit to
+  model context, or invoke targets/providers. The trace bound is not a span,
+  byte, or model-token bound. Do not add platform configuration or scheduling.
+- Always use `input=""`, `output=""`, and `runs=None`. Preserve the conversation
+  in typed messages and observed executions in tool calls. Group members are
+  related captures, not independent repeated executions. Do not synthesize a
+  final answer, expected answer, aggregate request latency, retry count, or
+  confidence to unlock unrelated metrics.
+- Preserve actual roles, repeated legitimate turns, empty/tool-only messages,
+  and observed per-message data. Deduplicate only trace-scoped event identities,
+  never text, names, or arguments. Missing identity means uncertainty. Reject
+  contradictory captures with safe static errors, not last-write-wins.
+- Match explicit tool IDs or uniquely justified structural links. Do not reuse
+  historical intents with contradictory identity/name/arguments, assign shared
+  results to multiple executions, or attach results to the latest assistant.
+  Parent completion follows nested children; concurrent calls can complete in
+  reverse execution order. Cycle recovery must preserve dependencies outside
+  the cyclic component.
+- Reuse Trace parsing/telemetry validation, not its conversation assembly or
+  text deduplication. Canonical evidence precedes projection; required and
+  optional fields, mixed metric lists, and unknown custom declarations must
+  preserve full/selective evidence and score parity.
+- Usage totals are nonoverlapping observed subtotals, selected independently
+  by dimension. Exclude ancestor rollups when descendants report usage. Unknown
+  identity/ancestry must not manufacture nonoverlap; expose coverage separately.
+  Preserve unknown versus zero. Never estimate price/cost or multiply span usage
+  across several output messages.
+- Capture completeness is a caller assertion, not a connected-tree inference.
+  Downgrade contradicted assertions. Return known empty evidence only with
+  sufficient capture assertions; otherwise absence remains `None`.
+- All mutable state and output payloads are call-owned. Frozen wrappers do not
+  make nested dictionaries immutable. Keep source payloads, identifiers, and
+  exception strings out of diagnostics/logs; authored labels remain caller-owned
+  data with copied values, not an automatic redaction boundary.
+- Cover bounds, capture identity, repeated messages, nested/concurrent tools,
+  cycles, partial trees, usage overlap/coverage, projection/score parity, and
+  concurrent shared-metric calls. Preserve all existing Trace/Span regressions.
+- Group assembly does not authorize Group scoring. Use the reviewed configured
+  contract and actual-evidence validation in `validation`; keep the legacy
+  field-capability table separate from Group compatibility decisions.
+
+## Configured Metric Admission Contracts
+
+- Keep discovery, projection, admission, and scoring distinct. `CatalogEntry`
+  describes possibilities; `ConfiguredMetricContract` describes selected options.
+  Backend services should own enforcement and expose SDK decisions to clients;
+  do not add independent frontend or backend metric/scope matrices.
+- `MetricInputs.any_of` is OR over all-of groups in addition to required fields.
+  Project every alternative. Union preserves AND across child declarations.
+- Resolve using exact reviewed built-ins with inert resource sentinels. Never
+  construct network providers, run scorers, invoke targets, or load user code
+  during contract resolution or evidence validation. Unknown configurations and
+  custom/subclass behavior fail closed in the new gate.
+- Describe current configuration, not stale constructor-cached declarations.
+  Match alternative, nested, fallback, literal precedence and missing-data rules
+  to actual scorer reads. Presence is not sufficient for nested evidence.
+- Preserve unknown versus observed empty/zero. Missing fields can be a legitimate
+  scored observation for some operators; validate operator-specific prerequisites
+  without computing quality. A composite with no usable children is not ready.
+- Validate decision configuration and expected values before provider calls;
+  share pure validators with scoring. Reject invalid/non-finite structural values
+  and schemas without resolving external references. Traverse schema positions,
+  not property maps or literal data; check local reference targets too.
+- A valid hallucination reference alternative must not hide malformed consumed
+  sources. Preserve absent/known-empty alternatives and ignore disabled sources.
+- MCP admission requires argument objects on expected and actual calls when
+  comparisons are needed: `{}` is observed empty, `None` is unknown. Empty
+  expected traces need no argument comparison. Keep the opt-in gate distinct
+  from legacy direct scoring, which can still match two unknown inputs.
+- `validate_metric` context-only success is not readiness. Check mode, scope,
+  execution/resources first; then actual typed evidence and associated Group
+  diagnostics. Related traces are not repeated runs or labeled datasets.
+- Group compatibility is an exact reviewed allowlist, not inference from fields.
+  Tool comparisons require capture/identity/order checks; per-turn metrics need
+  genuine measurements. All other Group configurations remain excluded.
+- JSON contract versioning is independent of package versioning. Never serialize
+  providers, credentials, arbitrary instance state, source payloads or exception
+  strings. UI reasons use stable codes/static messages and safe coordinates.
+  Resolve contracts server-side; client JSON is not authorization.
+- Cover current-configuration parity, JSON round trips, no-I/O/scorer traps,
+  unknown/empty/invalid evidence, nested runtime types, all-skipped composites,
+  Group exclusions and concurrency. Retain Trace/Span/Group assembly regressions.
+
 ## Core Types Reference
 
 ### Golden (authored data)
@@ -403,8 +555,14 @@ Token accounting is per-`asyncio`-task, not global: `collect_token_usage()` is a
 @dataclass
 class Message:
     role: str
-    content: str
+    content: str | None = None
     tool_calls: list[ToolCall] | None = None
+    latency_ms: float | None = None
+    token_count: int | None = None
+    cost_usd: float | None = None
+    metadata: dict[str, Any] | None = None
+    retrieval_context: list[str] | None = None
+    expected: str | None = None
 ```
 
 ### ToolCall (tool/function invocation)
@@ -474,10 +632,10 @@ class SafetyMetric(BaseMetric):
 ## Dependencies
 
 **Core**: `deepdiff>=7.0`, `jsonschema>=4.0`, `jsonpath-ng>=1.6`, `pyyaml>=6.0`
-**LLM**: `openai>=1.40`, `anthropic>=0.30` — optional `[llm]`
+**LLM**: `openai>=1.40`, `anthropic>=0.60` — optional `[llm]`
 **OTLP**: `opentelemetry-sdk>=1.20`, `opentelemetry-exporter-otlp-proto-grpc>=1.20`, `opentelemetry-exporter-otlp-proto-http>=1.20` — optional `[otlp]`
 **Similarity**: BLEU is dependency-free and included in the core install; `[similarity]` remains a compatibility no-op
 **Harness**: `httpx>=0.27`, `pyjwt>=2.14.0` — optional `[harness]`
 **Benchmarks**: `httpx>=0.27` — optional `[benchmarks]` (datasets fetched from HuggingFace Hub)
-**Langfuse**: `langfuse>=2.0` — optional `[langfuse]`
-**Dev**: `pytest>=8.0`, `ruff>=0.15`, `pytest-cov`, `pytest-asyncio`, `pre-commit`, `build`
+**Langfuse**: `langfuse>=2.0,<4` — optional `[langfuse]`
+**Dev (Poetry group)**: `pytest>=8.0`, `ruff==0.15.12`, `pytest-cov`, `pytest-asyncio`, `pre-commit`, `build`

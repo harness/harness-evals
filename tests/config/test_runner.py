@@ -273,6 +273,18 @@ class TestBuildSink:
         assert isinstance(sink, HtmlSink)
         assert sink.path == out
 
+    def test_bare_html_sink_uses_default_path_and_bare_json_raises_harness_error(self) -> None:
+        from pathlib import Path
+
+        from harness_evals.reporting.html_sink import HtmlSink
+
+        html_sink = build_sink(SinkSpec(type="html"))
+        assert isinstance(html_sink, HtmlSink)
+        assert html_sink.path == Path("eval-report.html")
+
+        with pytest.raises(HarnessEvalsError, match="path"):
+            build_sink(SinkSpec(type="json"))
+
     def test_otlp_sink(self) -> None:
         from unittest.mock import MagicMock
 

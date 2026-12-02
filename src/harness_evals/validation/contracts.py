@@ -20,7 +20,14 @@ from jsonschema.validators import validator_for
 
 from harness_evals.applicability import applicability_for_inputs
 from harness_evals.catalog import _build_registry
-from harness_evals.core.metric import BaseMetric, EvaluationMode, MetricInputs, OnlineScope, ReliabilityMetric
+from harness_evals.core.metric import (
+    BaseMetric,
+    EvaluationMode,
+    MetricInput,
+    MetricInputs,
+    OnlineScope,
+    ReliabilityMetric,
+)
 from harness_evals.core.types import ToolCall
 from harness_evals.decision.types import ChoiceQuestion, NoulQuestion, ScoreQuestion
 from harness_evals.metrics.llm_judge.geval import GEvalMetric
@@ -838,7 +845,14 @@ def _requirements(kind: str, metric: BaseMetric) -> EvidenceRequirement:
             "all", children=tuple(children), parameters={"minimum_active": 1, "active_weights": active_weights}
         )
     if kind == "outcome_consistency":
-        return _field("runs", "sequence", min_items=2)
+        runs_rule = _field("runs", "sequence", min_items=2)
+        extra = MetricInputs(
+            required=metric.eval_inputs.required - {MetricInput.RUNS},
+            optional=metric.eval_inputs.optional - {MetricInput.RUNS},
+        )
+        if extra.required or extra.any_of:
+            return _all(runs_rule, _declaration_rule(extra))
+        return runs_rule
     if kind == "tool_argument_match":
         if type(metric.skip_when_missing) is not bool:
             raise ValueError("Invalid missing-data policy")

@@ -297,6 +297,31 @@ class TestCompareToBaseline:
         assert not result.has_regressions
         assert len(result.unchanged) == 1
 
+    def test_all_errored_metric_recorded_in_errored_metrics_and_blocks_gate(self, tmp_path):
+        from harness_evals.config.runner import gate_against_baseline
+        from harness_evals.config.schema import BaselineSpec
+        from harness_evals.errors import HarnessEvalsError
+
+        store = JsonBaselineStore(baseline_dir=str(tmp_path / "baselines"))
+        store.save("base", {"geval": [_score("geval", 0.9)]})
+
+        errored_only = [
+            [
+                Score(
+                    name="geval",
+                    value=0.0,
+                    threshold=0.8,
+                    reason="Metric raised: 401 unauthorized",
+                    metadata={"metric_error": True},
+                )
+            ]
+        ]
+        cmp = compare_to_baseline({"geval": errored_only[0]}, store.load("base"))
+        assert cmp.errored_metrics == ["geval"]
+
+        with pytest.raises(HarnessEvalsError, match="geval"):
+            gate_against_baseline(errored_only, BaselineSpec(path=str(tmp_path / "baselines")))
+
     def test_per_golden_offsetting_flips_caught_despite_unchanged_mean(self):
         """If case A flips PASS->FAIL and case B flips FAIL->PASS, mean is 0.5->0.5,
         but per-golden tracking catches the regression on case A.

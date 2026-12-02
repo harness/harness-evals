@@ -8,6 +8,14 @@ from harness_evals.core.metric import BaseMetric, Dimension, MetricInput, Metric
 from harness_evals.core.score import Score
 
 _VALID_MODES = ("majority", "bernoulli")
+_PARENT_HYDRATED_INPUTS = frozenset(
+    {
+        MetricInput.EXPECTED,
+        MetricInput.CONTEXT,
+        MetricInput.EXPECTED_TOOLS,
+        MetricInput.EXPECTED_TOOL_CALLS,
+    }
+)
 
 
 def _canonicalize_output(output: Any) -> str:
@@ -23,14 +31,12 @@ def _canonicalize_output(output: Any) -> str:
 
 
 def _resolve_inner_metric(kind: str) -> BaseMetric:
+    """Resolve a built-in zero-arg metric by kind without invoking external plugin code."""
     from harness_evals.catalog import _build_registry
-    from harness_evals.plugins import registered_metrics
 
-    registry = dict(_build_registry())
-    registry.update(registered_metrics())
-    cls = registry.get(kind)
+    cls = _build_registry().get(kind)
     if cls is None:
-        raise ValueError(f"Unknown inner_metric kind {kind!r}")
+        raise ValueError(f"Unknown built-in inner_metric kind {kind!r}")
     try:
         return cls()
     except TypeError as exc:
@@ -38,6 +44,14 @@ def _resolve_inner_metric(kind: str) -> BaseMetric:
             f"inner_metric {kind!r} requires runtime provider/arguments; "
             "use OutcomeConsistencyMetric.with_metric(...) for parameterized scorers"
         ) from exc
+
+
+def _inputs_for_scorer(scorer: BaseMetric | None) -> MetricInputs:
+    if scorer is None:
+        return MetricInputs(required={MetricInput.RUNS})
+    extra_req = scorer.eval_inputs.required & _PARENT_HYDRATED_INPUTS
+    extra_opt = scorer.eval_inputs.optional & _PARENT_HYDRATED_INPUTS
+    return MetricInputs(required={MetricInput.RUNS, *extra_req}, optional=set(extra_opt))
 
 
 class OutcomeConsistencyMetric(ReliabilityMetric):
@@ -82,6 +96,8 @@ class OutcomeConsistencyMetric(ReliabilityMetric):
         self.inner_metric = inner_metric
         self.mode = mode
         self._scorer: BaseMetric | None = resolved_scorer
+        if resolved_scorer is not None:
+            self._configure_inputs(OutcomeConsistencyMetric, _inputs_for_scorer(resolved_scorer))
 
     @classmethod
     def with_metric(
@@ -97,6 +113,7 @@ class OutcomeConsistencyMetric(ReliabilityMetric):
             raise TypeError(f"scorer must be a BaseMetric instance, got {type(scorer).__name__}")
         instance = cls(threshold=threshold, k=k, inner_metric=None, mode=mode)
         instance._scorer = scorer
+        instance._configure_inputs(OutcomeConsistencyMetric, _inputs_for_scorer(scorer))
         return instance
 
     def _hydrate_run(self, parent: EvalCase, run: EvalCase) -> EvalCase:

@@ -76,6 +76,8 @@ class EvalResult:
         """Normalised scores (0–1 range) for percentage display."""
         result: dict[str, float] = {}
         for s in self.scores:
+            if (s.metadata or {}).get("scope") == "dataset":
+                continue
             result[s.name] = s.value
             if s.metadata:
                 sub_scores, _ = self._extract_metadata(s.metadata)

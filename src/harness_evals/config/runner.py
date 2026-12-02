@@ -366,6 +366,11 @@ def build_sink(spec: SinkSpec) -> BaseSink:
     }
 
     params = _resolve_env_in_params(spec.params)
+    if spec.type == "html":
+        params.setdefault("path", "eval-report.html")
+    elif spec.type in {"json", "csv", "junit"} and not params.get("path"):
+        raise HarnessEvalsError(f"Sink {spec.type!r} requires a non-empty 'path' parameter.")
+
     cls = builtin_sinks.get(spec.type)
     if cls is not None:
         return cls(**params)
@@ -466,7 +471,9 @@ def validate_config(cfg: EvalConfig) -> list[str]:
         errors.append(f"Unknown decision_provider {cfg.decision_provider.provider!r}")
 
     for s in cfg.sinks:
-        if s.type not in _KNOWN_BUILTIN_SINKS:
+        if s.type in {"json", "csv", "junit"} and not s.params.get("path"):
+            errors.append(f"Sink {s.type!r} requires a non-empty 'path' parameter.")
+        elif s.type not in _KNOWN_BUILTIN_SINKS:
             try:
                 lookup_sink(s.type)
             except Exception as exc:
@@ -622,6 +629,11 @@ def gate_against_baseline(scores: list[list[Score]], spec: BaselineSpec) -> None
         tolerance=spec.tolerance,
         gate_case_regressions=spec.gate_case_regressions,
     )
+    errored = getattr(result, "errored_metrics", None)
+    if isinstance(errored, list) and errored:
+        raise HarnessEvalsError(
+            "Cannot verify baseline — metric(s) failed with execution errors on all cases: " + ", ".join(errored)
+        )
     if result.has_regressions:
         raise BaselineRegressionError(result)
 

@@ -133,3 +133,18 @@ class TestEvalCaseCuration:
         assert len(goldens) == 1
         assert goldens[0].input == "ping"
         assert goldens[0].expected == "pong"
+
+    def test_curate_json_sink_without_include_eval_case_leaves_expected_none_and_preserves_tool_ids(
+        self, tmp_path
+    ) -> None:
+        sink_path = tmp_path / "minimal_sink.jsonl"
+        sink = JsonSink(str(sink_path), include_eval_case=False, overwrite=True)
+        ec = EvalCase(input="Run toolu_018005551234abcd for user@example.com", output="real_out")
+        sink.write([Score(name="m", value=1.0, threshold=1.0)], ec)
+        sink.finalize()
+
+        goldens = curate_from_file(sink_path, scrub_pii=True)
+        assert len(goldens) == 1
+        assert goldens[0].expected is None  # must not fabricate ""
+        assert "toolu_018005551234abcd" in str(goldens[0].input)
+        assert "user@example.com" not in str(goldens[0].input)

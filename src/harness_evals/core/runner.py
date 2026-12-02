@@ -277,6 +277,8 @@ def evaluate_batch_metrics(
                 metadata={"metric_error": True},
             )
         _enrich_score(score, metric)
+        if score.metadata is not None:
+            score.metadata.setdefault("scope", "dataset")
         scores.append(score)
     return scores
 
@@ -388,13 +390,13 @@ async def _evaluate_dataset_single(
                     _runner_logger.exception("Sink write failed for eval_case input=%s", buf_case.input)
                 next_idx += 1
 
-    async def _invoke_once(idx: int, golden: Golden, label: str) -> EvalCase:
+    async def _invoke_once(idx: int, golden: Golden, label: str, *, emit_progress: bool = True) -> EvalCase:
         if sem is not None:
             async with sem:
-                if on_progress is not None:
+                if emit_progress and on_progress is not None:
                     await _invoke_callback(on_progress, idx, total, "running", label)
                 return await agent_fn(golden)
-        if on_progress is not None:
+        if emit_progress and on_progress is not None:
             await _invoke_callback(on_progress, idx, total, "running", label)
         return await agent_fn(golden)
 
@@ -404,7 +406,11 @@ async def _evaluate_dataset_single(
             if repeat == 1:
                 eval_case = await _invoke_once(idx, golden, label)
             else:
-                run_cases = list(await asyncio.gather(*[_invoke_once(idx, golden, label) for _ in range(repeat)]))
+                run_cases = list(
+                    await asyncio.gather(
+                        *[_invoke_once(idx, golden, label, emit_progress=(k == 0)) for k in range(repeat)]
+                    )
+                )
                 eval_case = replace(run_cases[0], runs=run_cases)
         except Exception as exc:
             # Target failure isolation: a raising agent_fn must not abort the

@@ -14,19 +14,30 @@ from harness_evals.core.golden import Golden
 from harness_evals.core.score import Score
 from harness_evals.core.types import Message, ToolCall
 from harness_evals.importers.trace_batch import traces_from_json
-from harness_evals.metrics.safety.pii import _PII_PATTERNS, _passes_luhn, _redact
+from harness_evals.metrics.safety.pii import _DEFAULT_EXCLUDE_PATTERNS, _PII_PATTERNS, _passes_luhn, _redact
 
 _CREDENTIAL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bBearer\s+[A-Za-z0-9._\-~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
     (re.compile(r"\b(?:sk|pk)-[A-Za-z0-9_\-]{12,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b"), "[REDACTED_JWT]"),
 )
+_EXCLUDE_COMPILED = tuple(re.compile(p) for p in _DEFAULT_EXCLUDE_PATTERNS)
 
 
 def scrub_sensitive_text(value: Any) -> Any:
     """Recursively redact PII (emails, SSNs, phones, Luhn credit cards) and bearer/API tokens."""
     if isinstance(value, str):
         text = value
+        protected: list[str] = []
+
+        def _stash(match: re.Match[str]) -> str:
+            idx = len(protected)
+            protected.append(match.group(0))
+            return f"\x00PII_SAFE_{idx}\x00"
+
+        for exc_pat in _EXCLUDE_COMPILED:
+            text = exc_pat.sub(_stash, text)
+
         for pattern, replacement in _CREDENTIAL_PATTERNS:
             text = pattern.sub(replacement, text)
         for pii_type, pattern in _PII_PATTERNS.items():
@@ -41,6 +52,9 @@ def scrub_sensitive_text(value: Any) -> Any:
                 )
             else:
                 text = pattern.sub(lambda m, pt=pii_type: _redact(m.group(0), pt), text)
+
+        for idx, original in enumerate(protected):
+            text = text.replace(f"\x00PII_SAFE_{idx}\x00", original)
         return text
     if isinstance(value, list):
         return [scrub_sensitive_text(item) for item in value]
@@ -229,6 +243,7 @@ def curate_from_file(
             continue
 
         extra_meta: dict[str, Any] = {}
+        row_use_output = effective_use_output
         if "scores" in row and isinstance(row["scores"], list):
             did_fail, fail_reasons = _row_failed(row["scores"])
             if only_failed and not did_fail:
@@ -237,6 +252,8 @@ def curate_from_file(
             if isinstance(nested, dict):
                 case = EvalCase.from_dict(nested)
             else:
+                has_output = "output" in row and row["output"] is not None
+                row_use_output = effective_use_output and has_output
                 case = EvalCase.from_dict(
                     {
                         "input": row.get("input", ""),
@@ -266,7 +283,7 @@ def curate_from_file(
             goldens_out.append(
                 eval_case_to_golden(
                     case,
-                    use_output_as_expected=effective_use_output,
+                    use_output_as_expected=row_use_output,
                     scrub_pii=scrub_pii,
                     extra_metadata=extra_meta or None,
                 )

@@ -45,6 +45,7 @@ class BaselineResult:
     unchanged: list[MetricDelta] = field(default_factory=list)
     case_regressions: list[CaseFlip] = field(default_factory=list)
     case_improvements: list[CaseFlip] = field(default_factory=list)
+    errored_metrics: list[str] = field(default_factory=list)
     gate_case_regressions: bool = True
 
     @property
@@ -55,6 +56,8 @@ class BaselineResult:
 
     def summary(self) -> str:
         parts: list[str] = []
+        if self.errored_metrics:
+            parts.append(f"Metric errors ({len(self.errored_metrics)}): {', '.join(self.errored_metrics)}")
         if self.regressions:
             items = ", ".join(f"{r.metric} {r.delta:+.4f}" for r in self.regressions)
             parts.append(f"Regressions ({len(self.regressions)}): {items}")
@@ -163,6 +166,9 @@ def compare_to_baseline(
     for metric in common_metrics:
         cur_valid = [s for s in current[metric] if not is_metric_error(s)]
         base_valid = [s for s in baseline[metric] if not is_metric_error(s)]
+        if not cur_valid and current[metric] and base_valid:
+            result.errored_metrics.append(metric)
+            continue
         if not cur_valid or not base_valid:
             continue
         cur_avg = _mean_value(cur_valid)

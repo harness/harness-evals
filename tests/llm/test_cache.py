@@ -77,3 +77,22 @@ class TestCachedLLM:
 
         assert inner_a.json_calls == 2
         assert inner_b.json_calls == 1
+
+    @pytest.mark.asyncio
+    async def test_sampling_params_distinguish_cache_keys(self, tmp_path) -> None:
+        db_path = tmp_path / "judge_cache.sqlite"
+        inner_a = _CountingLLM()
+        inner_a.frequency_penalty = 0.0  # type: ignore[attr-defined]
+        inner_b = _CountingLLM()
+        inner_b.frequency_penalty = 0.7  # type: ignore[attr-defined]
+
+        cached_a = CachedLLM(inner_a, cache_path=db_path)
+        cached_b = CachedLLM(inner_b, cache_path=db_path)
+        try:
+            await cached_a.generate("prompt")
+            await cached_b.generate("prompt")
+            assert inner_a.text_calls == 1
+            assert inner_b.text_calls == 1
+        finally:
+            cached_a.close()
+            cached_b.close()

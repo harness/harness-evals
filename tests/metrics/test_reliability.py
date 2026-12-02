@@ -67,6 +67,17 @@ class TestOutcomeConsistency:
         assert score.value == 0.0
         assert not score.passed
 
+    def test_inner_metric_propagates_parent_eval_inputs_and_contract(self):
+        from harness_evals.core.metric import MetricInput
+        from harness_evals.validation import resolve_metric_contract
+
+        m = OutcomeConsistencyMetric(inner_metric="exact_match")
+        assert MetricInput.RUNS in m.eval_inputs.required
+        assert MetricInput.EXPECTED in m.eval_inputs.required
+
+        contract = resolve_metric_contract("outcome_consistency", {"inner_metric": "exact_match"})
+        assert MetricInput.EXPECTED in contract.inputs.required
+
     @pytest.mark.asyncio
     async def test_evaluate_dataset_repeat_populates_runs_for_reliability_metrics(self):
         from harness_evals.core.golden import Golden

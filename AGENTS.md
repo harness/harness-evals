@@ -8,7 +8,7 @@
 
 **Data flow**: `Golden` (authored) + agent output -> `EvalCase` (evaluated) -> `Score` (result)
 
-**Language**: Python 3.10+
+**Language**: Python 3.11+
 **License**: Apache 2.0
 **Package name**: `harness-evals`
 **Import name**: `harness_evals`
@@ -48,11 +48,16 @@ pytest tests/ --cov=harness_evals --cov-report=html  # With coverage
 ### Workflow parity
 
 Both `.github/workflows/ci.yml` and the publish workflow's test job use Python
-**3.10, 3.11, and 3.12**. Test each version in a separate environment with the
+**3.11–3.15**. Test each version in a separate environment with the
 checked-in lockfile and all extras; a newer interpreter or core-only install is
-not a substitute. The `dev` dependencies are a Poetry group, not a pip extra.
+not a substitute. Before installing all extras, sync and test the `all` extra
+alone; `--all-extras` can mask missing individual-extra lock markers. After Poetry
+changes optional dependencies, re-lock and verify the `cost` and `all` markers.
+Verify LiteLLM-based cost estimation on each version and the missing-LiteLLM
+fallback independently. The `dev` dependencies are a Poetry group, not a pip extra.
 
 ```bash
+poetry sync --only main -E all  # Use a disposable virtualenv: removes other packages.
 poetry install --all-extras --with dev
 poetry run ruff check src/ tests/
 poetry run ruff format --check src/ tests/

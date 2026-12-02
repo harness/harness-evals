@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from harness_evals.llm.base import _retry_kwargs
 from harness_evals.llm.cost import normalize_model_for_pricing
 from harness_evals.llm.openai import OpenAILLM
 from harness_evals.llm.openai_embedding import OpenAIEmbedding
@@ -153,6 +154,7 @@ class HarnessGatewayOpenAILLM(OpenAILLM):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        max_retries: int | None = None,
         x_source: str | None = None,
         x_source_class: str | None = None,
         gateway_path: str = "/llm-gw/v1",
@@ -171,12 +173,14 @@ class HarnessGatewayOpenAILLM(OpenAILLM):
 
         resolved_key = _resolve_gateway_api_key(api_key)
         resolved_base_url = _resolve_gateway_base_url(base_url, gateway_path=gateway_path)
+        retry_kwargs = _retry_kwargs(max_retries)
         client_kwargs = _build_gateway_client_kwargs(
             resolved_key,
             resolved_base_url,
             x_source=x_source,
             x_source_class=x_source_class,
         )
+        client_kwargs.update(retry_kwargs)
         self._client = openai.AsyncOpenAI(**client_kwargs)
 
     def _pricing_model(self) -> str:
@@ -195,6 +199,7 @@ class HarnessGatewayOpenAIEmbedding(OpenAIEmbedding):
         x_source: str | None = None,
         x_source_class: str | None = None,
         gateway_path: str = "/llm-gw/v1",
+        max_retries: int | None = None,
     ) -> None:
         try:
             import openai  # noqa: F811
@@ -204,10 +209,12 @@ class HarnessGatewayOpenAIEmbedding(OpenAIEmbedding):
         self.model = model
         resolved_key = _resolve_gateway_api_key(api_key)
         resolved_base_url = _resolve_gateway_base_url(base_url, gateway_path=gateway_path)
+        retry_kwargs = _retry_kwargs(max_retries)
         client_kwargs = _build_gateway_client_kwargs(
             resolved_key,
             resolved_base_url,
             x_source=x_source,
             x_source_class=x_source_class,
         )
+        client_kwargs.update(retry_kwargs)
         self._client = openai.AsyncOpenAI(**client_kwargs)

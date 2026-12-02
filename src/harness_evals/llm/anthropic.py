@@ -7,7 +7,7 @@ import os
 from typing import Any
 
 from harness_evals.llm._schema import ANTHROPIC_UNSUPPORTED, make_strict_schema
-from harness_evals.llm.base import BaseLLM
+from harness_evals.llm.base import BaseLLM, _retry_kwargs
 from harness_evals.llm.cost import estimate_llm_cost
 from harness_evals.llm.usage import record_token_usage
 
@@ -41,6 +41,7 @@ class AnthropicLLM(BaseLLM):
         base_url: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
+        max_retries: int | None = None,
     ) -> None:
         try:
             import anthropic  # noqa: F811
@@ -56,6 +57,7 @@ class AnthropicLLM(BaseLLM):
         if not resolved_key:
             raise ValueError("No API key: pass api_key= or set ANTHROPIC_API_KEY")
         client_kwargs: dict[str, Any] = {"api_key": resolved_key}
+        client_kwargs.update(_retry_kwargs(max_retries))
         if base_url:
             client_kwargs["base_url"] = base_url
         self._client = anthropic.AsyncAnthropic(**client_kwargs)

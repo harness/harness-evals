@@ -7,7 +7,7 @@ import os
 from typing import Any
 
 from harness_evals.llm._schema import make_strict_schema
-from harness_evals.llm.base import BaseLLM
+from harness_evals.llm.base import BaseLLM, _retry_kwargs
 from harness_evals.llm.cost import estimate_llm_cost
 from harness_evals.llm.usage import record_token_usage
 
@@ -51,6 +51,7 @@ class OpenAILLM(BaseLLM):
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
         try:
             import openai  # noqa: F811
@@ -67,6 +68,7 @@ class OpenAILLM(BaseLLM):
         if not resolved_key:
             raise ValueError("No API key: pass api_key= or set OPENAI_API_KEY")
         client_kwargs: dict[str, Any] = {"api_key": resolved_key}
+        client_kwargs.update(_retry_kwargs(max_retries))
         if base_url:
             client_kwargs["base_url"] = base_url
         if organization:

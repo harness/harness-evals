@@ -6,6 +6,10 @@ Every metric produces a normalized `Score` (0.0–1.0). Pass/fail is determined 
 
 ## Install
 
+Requires Python 3.11 or newer. The `cost` and `all` extras install LiteLLM on
+Python 3.11–3.15. On Python 3.16 or newer, provider-reported costs remain
+available, but LiteLLM-based cost estimation requires a separate installation.
+
 ```bash
 pip install harness-evals            # core only
 pip install harness-evals[llm]       # + LLM-judged metrics (OpenAI, Anthropic)
@@ -126,6 +130,26 @@ judge_llm: {provider: openai, name: gpt-4o, api_key: "${JUDGE_KEY}"}
 ```
 
 If no `api_key` is specified, the provider falls back to its default env var (e.g. `OPENAI_API_KEY`).
+
+For OpenAI, Anthropic, their Bedrock variants, and the Harness LLM gateway, set
+`max_retries: 0` on `judge_llm` to disable automatic retries in the underlying SDK client.
+Alternatively, pass `max_retries=0` to those provider constructors, or set
+`metadata.max_retries` when using `build_llm_provider` or `build_metric`. The same
+metadata setting applies to factory-built OpenAI-compatible embeddings. The value
+must be a nonnegative integer; omitting it or setting it to `null` preserves the
+client SDK's default. Entry metadata retains a base retry setting unless it explicitly
+overrides it; composite metrics pass the setting to nested judge and embedding
+metrics. A child's explicit value (including `null`) overrides its parent. Composites
+inherit only `max_retries`, not credentials or other metadata; other metadata retains
+its existing replacement behavior.
+
+A factory metric with a pre-built judge rejects `max_retries`; configure that judge
+independently. For `answer_correctness`, the factory cannot currently set a separate
+retry policy for its embedding client when using a pre-built judge. A composite with
+an explicit retry setting also rejects code and decision metrics, whose clients it
+cannot configure. This setting does not control retries inside a gateway or ensure
+billing usage is reported for every request. The separate Harness AI chat provider
+uses HTTPX without a configured retry transport.
 
 ## Usage
 
@@ -1147,7 +1171,8 @@ poetry run pytest tests/ -v
 
 The developer dependencies are a Poetry group, not a pip extra. Both
 `.github/workflows/ci.yml` and the test job in `.github/workflows/publish.yml`
-run on **Python 3.10, 3.11, and 3.12** with all optional extras installed. To match
+run on **Python 3.11–3.15**. They verify a standalone `all` extra installation
+before installing all extras and developer dependencies. To match
 the workflow test command, run
 `poetry run pytest tests/ -v --ignore=tests/sinks/test_sinks.py` for each version;
 keep the full-suite command above as an additional local check.

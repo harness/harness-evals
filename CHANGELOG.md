@@ -5,6 +5,19 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0]
+
+### Added
+
+- Optional `max_retries` configuration for judge and embedding clients; existing
+  provider defaults remain unchanged when it is omitted.
+
+### Changed
+
+- Python 3.10 is no longer supported; Python 3.11 or newer is required.
+- CI and release tests cover Python 3.11–3.15, including LiteLLM-based cost
+  estimation on Python 3.15.
+
 ## [0.29.5]
 
 ### Added

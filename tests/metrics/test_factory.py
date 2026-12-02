@@ -743,6 +743,323 @@ class TestBuildLLMProviderGatewayRouting:
         assert isinstance(llm, BedrockOpenAILLM)
 
 
+@pytest.fixture
+def retry_clients(monkeypatch):
+    """Mock SDK constructors while retaining the real provider and factory paths."""
+    import sys
+    from unittest.mock import MagicMock
+
+    import harness_evals.llm.harness_gateway as gateway
+
+    openai = MagicMock()
+    anthropic = MagicMock()
+    monkeypatch.setitem(sys.modules, "openai", openai)
+    monkeypatch.setitem(sys.modules, "anthropic", anthropic)
+    monkeypatch.setattr(gateway, "_make_x_api_key_http_client", MagicMock())
+    return openai, anthropic
+
+
+_JUDGE_ROUTES = [
+    ({"provider": "openai"}, "openai", "AsyncOpenAI"),
+    ({"provider": "anthropic"}, "anthropic", "AsyncAnthropic"),
+    ({"provider": "bedrock_openai"}, "openai", "AsyncOpenAI"),
+    ({"provider": "bedrock_anthropic"}, "anthropic", "AsyncAnthropicBedrock"),
+    ({"provider": "openai", "bedrock": True}, "openai", "AsyncOpenAI"),
+    ({"provider": "anthropic", "bedrock": True}, "anthropic", "AsyncAnthropicBedrock"),
+    ({"provider": "harness_gateway", "base_url": "https://example.test/v1"}, "openai", "AsyncOpenAI"),
+    (
+        {"provider": "anthropic", "use_llm_gateway": True, "base_url": "https://example.test/v1"},
+        "openai",
+        "AsyncOpenAI",
+    ),
+]
+
+
+@pytest.mark.parametrize("route,module,client_name", _JUDGE_ROUTES)
+@pytest.mark.parametrize("max_retries", [None, 0, 3])
+def test_judge_factory_retry_limit_reaches_sdk_client(
+    retry_clients, monkeypatch, route, module, client_name, max_retries
+):
+    monkeypatch.setenv("HARNESS_TOKEN", "dummy")
+    metadata = {**route, "api_key": "dummy"}
+    if max_retries is not None:
+        metadata["max_retries"] = max_retries
+    factory.build_llm_provider({"metadata": metadata})
+    sdk = retry_clients[0 if module == "openai" else 1]
+    kwargs = getattr(sdk, client_name).call_args.kwargs
+    if max_retries is None:
+        assert "max_retries" not in kwargs
+    else:
+        assert kwargs["max_retries"] == max_retries
+
+
+@pytest.mark.parametrize(
+    "constructor,module,client_name,extra",
+    [
+        ("harness_evals.llm.openai.OpenAILLM", "openai", "AsyncOpenAI", {}),
+        ("harness_evals.llm.anthropic.AnthropicLLM", "anthropic", "AsyncAnthropic", {}),
+        ("harness_evals.llm.bedrock.BedrockOpenAILLM", "openai", "AsyncOpenAI", {}),
+        ("harness_evals.llm.bedrock.BedrockAnthropicLLM", "anthropic", "AsyncAnthropicBedrock", {}),
+        (
+            "harness_evals.llm.harness_gateway.HarnessGatewayOpenAILLM",
+            "openai",
+            "AsyncOpenAI",
+            {"base_url": "https://example.test/v1"},
+        ),
+        ("harness_evals.llm.openai_embedding.OpenAIEmbedding", "openai", "AsyncOpenAI", {}),
+        (
+            "harness_evals.llm.harness_gateway.HarnessGatewayOpenAIEmbedding",
+            "openai",
+            "AsyncOpenAI",
+            {"base_url": "https://example.test/v1"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("max_retries", [None, 0, 3, -1, True, False, 1.5, "0"])
+def test_provider_constructor_retry_limit(retry_clients, constructor, module, client_name, extra, max_retries):
+    import importlib
+
+    module_name, class_name = constructor.rsplit(".", 1)
+    cls = getattr(importlib.import_module(module_name), class_name)
+    client = getattr(retry_clients[0 if module == "openai" else 1], client_name)
+    if isinstance(max_retries, bool) or max_retries in (-1, 1.5, "0"):
+        with pytest.raises(ValueError, match="max_retries"):
+            cls(api_key="dummy", max_retries=max_retries, **extra)
+        client.assert_not_called()
+    else:
+        cls(api_key="dummy", max_retries=max_retries, **extra)
+        kwargs = client.call_args.kwargs
+        if max_retries is None:
+            assert "max_retries" not in kwargs
+        else:
+            assert kwargs["max_retries"] == max_retries
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        {"provider": "openai"},
+        {"provider": "openai", "embedding_api_key": "dummy"},
+        {"provider": "bedrock_openai"},
+        {"provider": "harness_gateway", "base_url": "https://example.test/v1"},
+    ],
+)
+@pytest.mark.parametrize("max_retries", [None, 0, 3])
+def test_embedding_factory_retry_limit_reaches_sdk_client(retry_clients, route, max_retries):
+    metadata = {**route, "api_key": "dummy"}
+    if max_retries is not None:
+        metadata["max_retries"] = max_retries
+    factory.build_embedding_provider(metadata)
+    kwargs = retry_clients[0].AsyncOpenAI.call_args.kwargs
+    if max_retries is None:
+        assert "max_retries" not in kwargs
+    else:
+        assert kwargs["max_retries"] == max_retries
+
+
+@pytest.mark.parametrize("invalid", [-1, True, False, 1.5, "0"])
+def test_factories_reject_invalid_retry_limits(retry_clients, invalid):
+    with pytest.raises(ValueError, match="max_retries"):
+        factory.build_llm_provider({"metadata": {"max_retries": invalid}})
+    with pytest.raises(ValueError, match="max_retries"):
+        factory.build_embedding_provider({"max_retries": invalid})
+    retry_clients[0].AsyncOpenAI.assert_not_called()
+
+
+def test_prebuilt_llm_rejects_retry_override():
+    llm = object()
+    assert factory.build_llm_provider({"metadata": {"llm": llm}}) is llm
+    with pytest.raises(ValueError, match="pre-built llm"):
+        factory.build_llm_provider({"metadata": {"llm": llm, "max_retries": 0}})
+
+
+def test_metric_factory_and_yaml_model_spec_forward_retry_limit(retry_clients):
+    from harness_evals.config.runner import build_llm
+    from harness_evals.config.schema import ModelSpec
+
+    metadata = {"provider": "openai", "api_key": "dummy", "max_retries": 0}
+    factory.build_metric("llm", {"kind": "geval", "criteria": "correct", "metadata": metadata})
+    assert retry_clients[0].AsyncOpenAI.call_args.kwargs["max_retries"] == 0
+    build_llm(ModelSpec(provider="openai", name="test-model", params={"api_key": "dummy", "max_retries": 0}))
+    assert retry_clients[0].AsyncOpenAI.call_args.kwargs["max_retries"] == 0
+
+
+def test_combined_judge_and_embedding_metric_disables_both_client_retries(retry_clients):
+    metadata = {"provider": "openai", "api_key": "dummy", "max_retries": 0}
+    factory.build_metric("llm", {"kind": "answer_correctness", "metadata": metadata})
+    calls = retry_clients[0].AsyncOpenAI.call_args_list
+    assert len(calls) == 2
+    assert all(call.kwargs["max_retries"] == 0 for call in calls)
+
+
+def test_entry_metadata_preserves_base_retry_policy(retry_clients):
+    base = {"kind": "geval", "metadata": {"max_retries": 0, "model": "base-model"}}
+    entry = {"metadata": {"provider": "openai", "api_key": "dummy", "model": "entry-model"}}
+    build_metric("llm", base, entry_config=entry)
+    assert retry_clients[0].AsyncOpenAI.call_args.kwargs["max_retries"] == 0
+    assert base["metadata"] == {"max_retries": 0, "model": "base-model"}
+    assert "max_retries" not in entry["metadata"]
+
+
+@pytest.mark.parametrize("override,expected", [(3, 3), (None, None)])
+def test_entry_metadata_explicit_retry_override(retry_clients, override, expected):
+    base = {"kind": "geval", "metadata": {"max_retries": 0}}
+    entry = {"metadata": {"provider": "openai", "api_key": "dummy", "max_retries": override}}
+    build_metric("llm", base, entry_config=entry)
+    kwargs = retry_clients[0].AsyncOpenAI.call_args.kwargs
+    if expected is None:
+        assert "max_retries" not in kwargs
+    else:
+        assert kwargs["max_retries"] == expected
+
+
+def test_entry_metadata_replacement_without_retry_setting_is_unchanged():
+    assert factory.merge_metric_config(
+        {"metadata": {"provider": "anthropic", "model": "old"}},
+        {"metadata": {"model": "new"}},
+    )["metadata"] == {"model": "new"}
+
+
+@pytest.mark.parametrize("metadata", [None, "invalid", []])
+def test_entry_invalid_metadata_cannot_discard_retry_policy(metadata):
+    with pytest.raises(ValueError, match="metadata.*max_retries"):
+        factory.merge_metric_config({"metadata": {"max_retries": 0}}, {"metadata": metadata})
+
+
+def test_composite_retry_policy_reaches_nested_judge_and_embedding(retry_clients):
+    metadata = {"provider": "openai", "api_key": "dummy"}
+    config = {
+        "metadata": {"max_retries": 0},
+        "metrics": [
+            {"ref": "judge", "type": "llm", "config": {"kind": "geval", "metadata": metadata}},
+            {
+                "ref": "nested",
+                "type": "composite",
+                "config": {
+                    "metrics": [
+                        {
+                            "ref": "embed",
+                            "type": "embedding",
+                            "config": {"kind": "embedding_similarity", "metadata": metadata},
+                        },
+                        {"ref": "both", "type": "llm", "config": {"kind": "answer_correctness", "metadata": metadata}},
+                    ]
+                },
+            },
+        ],
+    }
+    build_metric("composite", config)
+    calls = retry_clients[0].AsyncOpenAI.call_args_list
+    assert len(calls) == 4
+    assert all(call.kwargs["max_retries"] == 0 for call in calls)
+    assert "max_retries" not in metadata
+
+
+@pytest.mark.parametrize("override,expected", [(3, 3), (None, None)])
+def test_composite_child_explicit_retry_override(retry_clients, override, expected):
+    child_metadata = {"provider": "openai", "api_key": "dummy", "max_retries": override}
+    build_metric(
+        "composite",
+        {
+            "metadata": {"max_retries": 0},
+            "metrics": [{"ref": "judge", "type": "llm", "config": {"kind": "geval", "metadata": child_metadata}}],
+        },
+    )
+    kwargs = retry_clients[0].AsyncOpenAI.call_args.kwargs
+    if expected is None:
+        assert "max_retries" not in kwargs
+    else:
+        assert kwargs["max_retries"] == expected
+
+
+@pytest.mark.parametrize("invalid", [-1, False, 1.5, "0"])
+def test_composite_rejects_invalid_retry_policy_even_without_judges(invalid):
+    with pytest.raises(ValueError, match="max_retries"):
+        build_metric(
+            "composite",
+            {
+                "metadata": {"max_retries": invalid},
+                "metrics": [{"ref": "match", "type": "heuristic", "config": {"kind": "exact_match"}}],
+            },
+        )
+
+
+@pytest.mark.parametrize("metric_type", ["code", "decision"])
+def test_composite_rejects_uncontrolled_client_under_retry_policy(metric_type):
+    with pytest.raises(ValueError, match="max_retries"):
+        build_metric(
+            "composite",
+            {
+                "metadata": {"max_retries": 0},
+                "metrics": [{"ref": "custom", "type": metric_type, "config": {}}],
+            },
+        )
+
+
+@pytest.mark.parametrize("metric_type", ["heuristic", "code", "decision"])
+def test_unsupported_metric_types_reject_explicit_retry_policy(metric_type):
+    with pytest.raises(ValueError, match="max_retries"):
+        build_metric(metric_type, {"metadata": {"max_retries": 0}})
+
+
+@pytest.mark.parametrize("metadata", [None, "invalid", []])
+def test_composite_child_invalid_metadata_cannot_discard_retry_policy(metadata):
+    with pytest.raises(ValueError, match="metadata.*max_retries"):
+        build_metric(
+            "composite",
+            {
+                "metadata": {"max_retries": 0},
+                "metrics": [{"ref": "judge", "type": "llm", "config": {"metadata": metadata}}],
+            },
+        )
+
+
+def test_composite_prebuilt_judge_rejects_inherited_retry_policy(retry_clients):
+    with pytest.raises(ValueError, match="max_retries.*pre-built llm"):
+        build_metric(
+            "composite",
+            {
+                "metadata": {"max_retries": 0},
+                "metrics": [
+                    {
+                        "ref": "judge",
+                        "type": "llm",
+                        "config": {
+                            "kind": "answer_correctness",
+                            "metadata": {"llm": object(), "embedding_api_key": "dummy"},
+                        },
+                    }
+                ],
+            },
+        )
+    retry_clients[0].AsyncOpenAI.assert_not_called()
+
+
+def test_answer_correctness_prebuilt_judge_without_retry_policy_is_unchanged(retry_clients):
+    judge = object()
+    metric = build_metric(
+        "llm",
+        {
+            "kind": "answer_correctness",
+            "metadata": {"llm": judge, "embedding_api_key": "dummy"},
+        },
+    )
+    assert metric.llm is judge
+    assert "max_retries" not in retry_clients[0].AsyncOpenAI.call_args.kwargs
+
+
+def test_answer_correctness_prebuilt_judge_rejects_retry_policy_before_embedding_creation(retry_clients):
+    with pytest.raises(ValueError, match="max_retries.*pre-built llm"):
+        build_metric(
+            "llm",
+            {
+                "kind": "answer_correctness",
+                "metadata": {"llm": object(), "max_retries": 0, "embedding_api_key": "dummy"},
+            },
+        )
+    retry_clients[0].AsyncOpenAI.assert_not_called()
+
+
 class TestBuildEmbeddingProviderGatewayRouting:
     def test_bedrock_embedding_uses_aws_default_region(self, monkeypatch):
         captured: dict = {}

@@ -713,8 +713,14 @@ def _due_scripted_followup(golden: ConversationGolden, history: list[Message]) -
     for text in user_texts:
         if delivered < len(followups) and text == followups[delivered]:
             delivered += 1
-    reviews = sum(1 for text in user_texts if text.startswith(_YAML_REVIEW_PREFIX))
-    if delivered < len(followups) and reviews > delivered:
+    last_followup_at = -1
+    seen = 0
+    for index, text in enumerate(user_texts):
+        if seen < len(followups) and text == followups[seen]:
+            last_followup_at = index
+            seen += 1
+    reviews_after = sum(1 for text in user_texts[last_followup_at + 1 :] if text.startswith(_YAML_REVIEW_PREFIX))
+    if delivered < len(followups) and reviews_after:
         return followups[delivered]
     return None
 
@@ -813,6 +819,48 @@ def _sse_contains_any_tool(accumulated_sse: dict[str, list], tool_names: list[st
     return False
 
 
+def _longest_phrase_span(question: str, golden: ConversationGolden, intent: str) -> tuple[int, int] | None:
+    """Return the (start, end) of the longest matcher phrase for ``intent`` in ``question``."""
+    lowered = question.lower()
+    best: tuple[int, int] | None = None
+    for matcher in (golden.elicitation_hints or {}).get("matchers", []):
+        if not isinstance(matcher, dict) or str(matcher.get("intent")) != intent:
+            continue
+        raw = matcher.get("question_contains") or matcher.get("question_contains_all") or []
+        phrases = [str(p).lower() for p in ([raw] if isinstance(raw, str) else raw)]
+        for phrase in phrases:
+            if not phrase:
+                continue
+            start = lowered.find(phrase)
+            if start < 0:
+                continue
+            span = (start, start + len(phrase))
+            if best is None or (span[1] - span[0]) > (best[1] - best[0]):
+                best = span
+    return best
+
+
+def _drop_nested_intents(question: str, golden: ConversationGolden, asked: list[str]) -> list[str]:
+    """Drop an intent whose matched phrase sits inside a longer match of another intent."""
+    spans = {key: _longest_phrase_span(question, golden, key) for key in asked}
+    kept = []
+    for key in asked:
+        span = spans.get(key)
+        if span is None:
+            kept.append(key)
+            continue
+        nested = False
+        for other, other_span in spans.items():
+            if other == key or other_span is None:
+                continue
+            if other_span[0] <= span[0] and span[1] <= other_span[1] and other_span != span:
+                nested = True
+                break
+        if not nested:
+            kept.append(key)
+    return kept
+
+
 def _plain_text_followup(
     golden: ConversationGolden,
     assistant_msg: Message,
@@ -842,6 +890,7 @@ def _plain_text_followup(
         for key in resolve_intents(match_scope, golden, plain_text=True)
         if key not in used_intents and answers.get(key)
     ]
+    asked = _drop_nested_intents(match_scope, golden, asked)
     if specific and len(asked) > 1:
         lines = [f"{key.replace('_', ' ').capitalize()}: {answers[key]}" for key in asked]
         return {"intent": asked[0], "answer": "\n".join(lines), "intents": asked}

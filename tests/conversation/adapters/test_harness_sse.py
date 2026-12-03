@@ -841,6 +841,37 @@ async def test_select_falls_back_to_unique_intent_option_when_wording_misleads()
         }
     )
 
+    with pytest.raises(ValueError, match="Unresolved elicitation_select"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+
+@pytest.mark.unit
+async def test_select_uses_unique_intent_option_only_when_the_question_has_no_intent():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"command_mode": "Enter an exact fixed command", "test_command": "make test"},
+            "matchers": [{"intent": "test_command", "question_contains": ["test command"]}],
+        },
+    )
+    pending = PendingHumanInput.from_metadata(
+        {
+            "type": "elicitation_select",
+            "payload": {
+                "review_id": "ask-mode",
+                "content": {
+                    "question": "How should we proceed?",
+                    "options": [
+                        {"label": "Enter an exact fixed command", "value": "fixed"},
+                        {"label": "Use a required runtime input", "value": "runtime"},
+                    ],
+                },
+            },
+        }
+    )
+
     result = await HarnessSseElicitationAdapter().respond(pending, golden, [])
 
     assert result["result"]["selection"] == "Enter an exact fixed command"
@@ -967,7 +998,7 @@ async def test_unmatched_select_falls_back_to_exact_intent_value_not_partial_tex
         elicitation_hints={
             "match_strategy": "specific",
             "intents": {
-                "repository": "harness/harness",
+                "repository": ["harness/harness", "Use a different Git provider"],
                 "decline_harness_code": "Use a different Git provider",
                 "alias_scope": "Pipeline",
             },
@@ -1580,3 +1611,154 @@ async def test_default_mode_picks_the_first_partial_option_match():
     result = await HarnessSseElicitationAdapter().respond(pending, golden, [])
 
     assert result["result"]["selection"] == "production-east"
+
+
+@pytest.mark.unit
+async def test_form_field_key_suffix_specific_covers_label_guard_and_unique_suffix():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"bucket": "acme-artifacts", "region": "us-east-1"},
+            "matchers": [
+                {"intent": "bucket", "question_contains": ["bucket"]},
+                {"intent": "region", "question_contains": ["availability zone"]},
+            ],
+        },
+    )
+    pending = PendingHumanInput.from_metadata(
+        {
+            "type": "elicitation_form",
+            "payload": {
+                "review_id": "s3",
+                "content": {"fields": [{"key": "s3_region", "label": "S3 region", "type": "text"}]},
+            },
+        }
+    )
+
+    result = await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+    assert result["result"]["form_values"] == {"S3 region": "us-east-1"}
+
+
+@pytest.mark.unit
+async def test_form_field_key_suffix_specific_does_not_resolve_unguarded_repo_fragment():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"repository": "harness/harness", "image_repository": "acme/payments"},
+            "matchers": [
+                {"intent": "image_repository", "question_contains": ["image repository"]},
+                {"intent": "repository", "question_contains": ["source git"]},
+            ],
+            "field_keys": {"repo": "repository"},
+        },
+    )
+    pending = PendingHumanInput.from_metadata(
+        {
+            "type": "elicitation_form",
+            "payload": {
+                "review_id": "docker",
+                "content": {
+                    "fields": [{"key": "docker_repo", "label": "Docker image name", "type": "text", "required": True}]
+                },
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="Unresolved elicitation_form"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+
+@pytest.mark.unit
+async def test_form_field_key_suffix_specific_qualified_intent_stays_ambiguous():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"repository": "harness/harness", "image_repository": "acme/payments"},
+            "matchers": [
+                {"intent": "image_repository", "question_contains": ["image repository"]},
+                {"intent": "repository", "question_contains": ["source git"]},
+            ],
+        },
+    )
+    pending = PendingHumanInput.from_metadata(
+        {
+            "type": "elicitation_form",
+            "payload": {
+                "review_id": "image",
+                "content": {
+                    "fields": [{"key": "docker_repository", "label": "Repository", "type": "text", "required": True}]
+                },
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="Unresolved elicitation_form"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+
+@pytest.mark.unit
+async def test_resolved_select_does_not_steal_another_intent_value():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"environment": "staging", "branch": "dev"},
+            "matchers": [{"intent": "environment", "question_contains": ["environment"]}],
+        },
+    )
+    pending = _select_pending("Which environment?", [{"label": "prod"}, {"label": "dev"}])
+
+    with pytest.raises(ValueError, match="Unresolved elicitation_select"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+
+@pytest.mark.unit
+async def test_customer_managed_key_is_not_treated_as_a_custom_entry():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"encryption": "use the aws managed key for this bucket"},
+            "matchers": [{"intent": "encryption", "question_contains": ["encryption"]}],
+        },
+    )
+    pending = _select_pending(
+        "Which encryption should the bucket use?",
+        [
+            {"label": "AWS managed key", "value": "aws"},
+            {"label": "Customer-managed key", "value": "cmk"},
+        ],
+    )
+
+    result = await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+    assert result["result"]["selection"] == "AWS managed key"
+
+
+@pytest.mark.unit
+async def test_accept_default_skips_negated_recommended_option():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={"intents": {"repository": "harness/harness"}, "on_unmatched": "accept"},
+    )
+    pending = _select_pending(
+        "Should unit tests run?",
+        [
+            {"label": "Run unit tests (recommended)"},
+            {"label": "Skip tests (not recommended)"},
+        ],
+    )
+
+    result = await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+    assert result["result"]["selection"] == "Run unit tests (recommended)"

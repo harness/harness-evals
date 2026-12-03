@@ -635,6 +635,50 @@ def test_scripted_followup_is_sent_once_after_a_yaml_review():
     assert _due_scripted_followup(golden, history) is None
 
 
+def test_scripted_followup_ignores_reviews_from_before_the_last_delivered_followup():
+    golden = ConversationGolden(
+        scenario="Create CI then revise twice",
+        expected_outcome="Revised",
+        initial_prompt="Set up CI for my Go service.",
+        turns=[
+            Message(role="user", content="Set up CI for my Go service."),
+            Message(role="user", content="Please add `go build ./...` after the test step."),
+            Message(role="user", content="Also enable cache."),
+        ],
+        mode=ConversationMode.SIMULATE,
+    )
+    history = [
+        Message(role="user", content="Set up CI for my Go service."),
+        Message(role="user", content="[Simulated YAML review: reject pipeline_v1]"),
+        Message(role="user", content="Please add `go build ./...` after the test step."),
+        Message(role="assistant", content="Working on it."),
+    ]
+
+    assert _due_scripted_followup(golden, history) is None
+
+
+def test_plain_text_followup_does_not_volunteer_a_nested_repository_intent():
+    golden = ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        elicitation_hints={
+            "match_strategy": "specific",
+            "intents": {"repository": "nginx", "image_repository": "acme/payments"},
+            "matchers": [
+                {"intent": "repository", "question_contains": ["repository"]},
+                {"intent": "image_repository", "question_contains": ["image repository"]},
+            ],
+        },
+    )
+    message = Message(role="assistant", content="What is the image repository?")
+
+    result = _plain_text_followup(golden, message, used_intents=set())
+
+    assert result is not None
+    assert result["intent"] == "image_repository"
+    assert "nginx" not in result["answer"]
+
+
 def test_plain_text_followup_answers_every_item_of_a_listed_request():
     golden = ConversationGolden(
         scenario="Create CI",

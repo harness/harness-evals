@@ -604,7 +604,15 @@ Always set success=true."""
     ) -> str | None:
         """Answer an unmatched choice by exact intent value, then by keyword overlap, else by the accept default."""
         specific = is_specific(golden)
-        if specific and (selected := _unique_intent_option(options, golden)) is not None:
+        if specific and intent is None and (selected := _unique_intent_option(options, golden)) is not None:
+            self._record_field_miss(
+                golden=golden,
+                pending_type=pending_type,
+                question=question,
+                intent=intent,
+                desired=selected,
+                fallback="exact_intent_value",
+            )
             return selected
         if specific and (selected := _keyword_intent_option(options, golden, intent)) is not None:
             self._record_field_miss(
@@ -802,7 +810,6 @@ def _field_intent(field: dict, golden: ConversationGolden, label: str) -> str | 
         resolve_intent(label, golden)
         or _intent_for_field_key(field, golden)
         or _intent_for_field_key(field, golden, suffix=True, label=label)
-        or _intent_for_field_key(field, golden, suffix=True)
     )
 
 
@@ -880,6 +887,8 @@ def _keyword_intent_option(options: list, golden: ConversationGolden, intent: st
     """Keyword-match the question's own intent first, then every string answer the case defines."""
     if intent and (selected := _keyword_option(options, intent_choices(golden, intent))) is not None:
         return selected
+    if intent is not None:
+        return None
     hints = golden.elicitation_hints or {}
     every = [choice for name in (hints.get("intents") or {}) for choice in intent_choices(golden, str(name))]
     return _keyword_option(options, every)
@@ -898,7 +907,10 @@ def _accept_default_option(options: list, golden: ConversationGolden) -> str | N
         label
         for option in options
         if (label := _option_label(option))
-        and "recommended" in f"{label} {option.get('description', '') if isinstance(option, dict) else ''}".lower()
+        and re.search(
+            r"(?<!not )\brecommended\b",
+            f"{label} {option.get('description', '') if isinstance(option, dict) else ''}".lower(),
+        )
     ]
     if len(recommended) == 1:
         return recommended[0]
@@ -1043,7 +1055,7 @@ def _select_option(options: list, desired: str, allow_custom: bool = True, speci
 def _is_custom_option(option: object) -> bool:
     label = (_option_label(option) or "").lower()
     value = (_option_value(option) or "").lower()
-    return value in {"__custom__", "custom", "other"} or label.startswith(("custom", "other"))
+    return value in {"__custom__", "custom", "other"} or re.match(r"(?:custom|other)\b", label) is not None
 
 
 def _select_choice(options: list, golden: ConversationGolden, intent: str | None, desired: str) -> str | None:

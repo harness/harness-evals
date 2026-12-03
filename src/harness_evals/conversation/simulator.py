@@ -48,6 +48,8 @@ _USER_PROMPT = """You are simulating a user in a conversation. Your goal is to a
 {history}
 
 Generate the next user message. Be natural and concise. Stay focused on achieving the scenario goal.
+You are the user, never the assistant: answer the assistant's latest question instead of repeating it back.
+When the context says what to say at a specific point, say exactly that at that point.
 {focus_rule}Respond with ONLY the user message text, nothing else."""
 
 _FOCUS_RULE = (
@@ -435,15 +437,23 @@ class ConversationSimulator:
 
         trace: list[dict[str, Any]] = []
         used_plain_text_intents: set[str] = set()
+        review_rejected = False
         rounds = 0
         while rounds < golden.max_elicitation_rounds:
             pending = _pending_human_input(assistant_msg)
             if pending is None:
-                followup = _plain_text_followup(
-                    golden,
-                    assistant_msg,
-                    used_intents=used_plain_text_intents,
-                    resolvers=self.plain_text_followup_resolvers,
+                # After a rejected review the turn is over: the next scripted turn carries the
+                # user's revision, so answering "what would you like to change?" from intents
+                # would invent one.
+                followup = (
+                    None
+                    if review_rejected
+                    else _plain_text_followup(
+                        golden,
+                        assistant_msg,
+                        used_intents=used_plain_text_intents,
+                        resolvers=self.plain_text_followup_resolvers,
+                    )
                 )
                 if followup is not None:
                     for intent_key in followup.get("intents") or [followup["intent"]]:
@@ -537,6 +547,8 @@ class ConversationSimulator:
                 )
                 return _finalize_elicitation(assistant_msg, trace, rounds)
             simulated_user = _simulated_user_message(pending, human_input)
+            if pending.type == "elicitation_yaml" and human_input.get("event_type") == "action_cancelled":
+                review_rejected = True
             history.append(simulated_user)
             trace.append(
                 {

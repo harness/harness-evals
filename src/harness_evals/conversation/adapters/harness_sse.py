@@ -248,6 +248,9 @@ Result field guide by type:
 - elicitation_free_text: include free_text with a concise answer
 - elicitation_select: include selection set to an offered option LABEL (never the numeric id)
 - elicitation_multi_select: include selections as an array of offered option LABELS
+
+Fill each field from the context item that describes the same thing; never reuse one
+context value (for example the source repository) for a different field (for example the image name).
 {_ANSWER_ONLY_ASKED if is_specific(golden) else ""}
 Always set success=true."""
 
@@ -263,6 +266,7 @@ Always set success=true."""
 
     def _form_response(self, payload: dict, golden: ConversationGolden) -> dict:
         form_values: dict[str, str] = {}
+        optional_blanks: list[tuple[str, str | None]] = []
         intent_values = intents(golden)
         for field in (payload.get("content") or {}).get("fields") or []:
             if not isinstance(field, dict):
@@ -313,6 +317,8 @@ Always set success=true."""
                 )
             ):
                 form_values[label] = selected
+            elif field_type == "text" and not options and field.get("required") is not True:
+                optional_blanks.append((label, intent))
             else:
                 self._raise_unresolved(
                     golden=golden,
@@ -322,6 +328,22 @@ Always set success=true."""
                     desired=desired,
                     options=options,
                 )
+        # A blank optional field is only a plausible answer beside fields the user did fill.
+        if optional_blanks and not form_values:
+            label, intent = optional_blanks[0]
+            self._raise_unresolved(
+                golden=golden, pending_type="elicitation_form", question=label, intent=intent, desired=""
+            )
+        for label, intent in optional_blanks:
+            self._record_field_miss(
+                golden=golden,
+                pending_type="elicitation_form",
+                question=label,
+                intent=intent,
+                desired="",
+                fallback="optional_blank",
+            )
+            form_values[label] = ""
         return {
             "event_type": "action_completed",
             "result": {

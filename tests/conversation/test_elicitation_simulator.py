@@ -690,6 +690,45 @@ def test_plain_text_followup_answers_every_value_asked_in_one_sentence():
 
 
 @pytest.mark.unit
+async def test_rejected_review_hands_the_turn_to_the_next_scripted_revision():
+    golden = ConversationGolden(
+        scenario="Add caching",
+        expected_outcome="Reviewed",
+        mode=ConversationMode.SCRIPTED,
+        turns=[
+            Message(role="user", content="Make our Maven CI faster with caching."),
+            Message(role="user", content="Cache both paths, keyed from pom.xml."),
+        ],
+        max_elicitation_rounds=4,
+        elicitation_hints={
+            "intents": {"command": "mvn -B test"},
+            "matchers": [{"intent": "command", "question_contains": ["test command"]}],
+            "yaml": {"default_action": "reject"},
+        },
+    )
+    review = {"review_id": "rev-1", "content": {"yaml": "pipeline: {}"}, "entity_info": {"entity_type": "pipeline_v1"}}
+    user_texts: list[str] = []
+
+    async def agent_fn(messages: list[Message], human_input: dict | None = None) -> Message:
+        if human_input is None:
+            user_texts.append(messages[-1].content)
+            return Message(
+                role="assistant",
+                metadata={
+                    "pending_elicitation": {"type": "elicitation_yaml", "payload": review},
+                    "sse_events": {"elicitation_yaml": [review]},
+                },
+            )
+        return Message(role="assistant", content="Cancelled. What would you like to change, e.g. the test command?")
+
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+    eval_case = await simulator.simulate(golden, agent_fn)
+
+    assert user_texts == ["Make our Maven CI faster with caching.", "Cache both paths, keyed from pom.xml."]
+    assert not [m for m in eval_case.messages if (m.metadata or {}).get("plain_text_followup")]
+
+
+@pytest.mark.unit
 async def test_unanswerable_question_after_a_yaml_review_ends_the_conversation():
     golden = ConversationGolden(
         scenario="Create CI",

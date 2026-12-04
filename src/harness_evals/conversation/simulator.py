@@ -21,6 +21,7 @@ from harness_evals.conversation.graph import (
     StopNode,
 )
 from harness_evals.conversation.human_input import (
+    FallbackLimitExceededError,
     HumanInputSimulator,
     PendingHumanInput,
     UnresolvedHumanInputError,
@@ -48,11 +49,11 @@ _USER_PROMPT = """You are simulating a user in a conversation. Your goal is to a
 {history}
 
 Generate the next user message. Be natural and concise. Stay focused on achieving the scenario goal.
-You are the user, never the assistant: answer the assistant's latest question instead of repeating it back.
-When the context says what to say at a specific point, say exactly that at that point.
 {focus_rule}Respond with ONLY the user message text, nothing else."""
 
 _FOCUS_RULE = (
+    "You are the user, never the assistant: answer the assistant's latest question instead of repeating it back.\n"
+    "When the context says what to say at a specific point, say exactly that at that point.\n"
     "Answer only what the agent asked. Do not volunteer details from the context before the agent asks for them.\n"
 )
 
@@ -160,6 +161,7 @@ class ConversationSimulator:
         agent_fn: Callable[[list[Message]], Awaitable[Message]],
     ) -> EvalCase:
         self._reset_adapter_intent_misses()
+        self._stops_after_review = 0
         if golden.mode == ConversationMode.REPLAY:
             return self._replay(golden)
         if golden.mode == ConversationMode.SCRIPTED:
@@ -199,7 +201,7 @@ class ConversationSimulator:
     async def _generate_user_message(self, golden: ConversationGolden, history: list[Message]) -> str:
         if not history and golden.initial_prompt:
             return golden.initial_prompt
-        if (followup := _due_scripted_followup(golden, history)) is not None:
+        if is_specific(golden) and (followup := _due_scripted_followup(golden, history)) is not None:
             return followup
 
         persona_section = f"**Your persona**: {golden.user_persona}" if golden.user_persona else ""
@@ -383,6 +385,8 @@ class ConversationSimulator:
         intent_misses = self._adapter_intent_misses()
         if intent_misses:
             metadata["elicitation_intent_misses"] = intent_misses
+        if fallback_answers := self._fallback_answer_count():
+            metadata["elicitation_fallback_answers"] = fallback_answers
 
         expanded_messages = _history_with_chronological_tool_events(
             history, _expected_tool_names(golden.expected_tool_calls)
@@ -534,7 +538,7 @@ class ConversationSimulator:
             try:
                 human_input = await self.human_input_simulator.respond(pending, golden, history)
             except UnresolvedHumanInputError as exc:
-                if not accumulated_sse.get("elicitation_yaml"):
+                if not (is_specific(golden) and accumulated_sse.get("elicitation_yaml")):
                     raise
                 _logger.info("Stopping after the YAML review: no scripted answer for %s (%s)", pending.type, exc)
                 trace.append(
@@ -545,9 +549,16 @@ class ConversationSimulator:
                         "reason": str(exc)[:240],
                     }
                 )
+                self._stops_after_review += 1
+                self._enforce_fallback_limit(golden)
                 return _finalize_elicitation(assistant_msg, trace, rounds)
+            self._enforce_fallback_limit(golden)
             simulated_user = _simulated_user_message(pending, human_input)
-            if pending.type == "elicitation_yaml" and human_input.get("event_type") == "action_cancelled":
+            if (
+                is_specific(golden)
+                and pending.type == "elicitation_yaml"
+                and human_input.get("event_type") == "action_cancelled"
+            ):
                 review_rejected = True
             history.append(simulated_user)
             trace.append(
@@ -640,6 +651,23 @@ class ConversationSimulator:
             "when human-input simulation is enabled"
         )
 
+    def _fallback_answer_count(self) -> int:
+        misses = self._adapter_intent_misses() or []
+        limited = sum(1 for miss in misses if miss.get("fallback") in _LIMITED_FALLBACKS)
+        return limited + getattr(self, "_stops_after_review", 0)
+
+    def _enforce_fallback_limit(self, golden: ConversationGolden) -> None:
+        """Fail the run once fallback answers exceed ``elicitation_hints.max_fallback_answers``."""
+        limit = (golden.elicitation_hints or {}).get("max_fallback_answers")
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            return
+        count = self._fallback_answer_count()
+        if count > limit:
+            raise FallbackLimitExceededError(
+                f"{count} agent question(s) answered by fallback ({', '.join(_LIMITED_FALLBACKS)} "
+                f"or a stop after the YAML review); max_fallback_answers is {limit}"
+            )
+
     def _reset_adapter_intent_misses(self) -> None:
         simulator = self.human_input_simulator
         if simulator is None or simulator.adapter is None:
@@ -692,6 +720,7 @@ def _assistant_turn_latencies(messages: list[Message] | None) -> list[float]:
 
 
 _YAML_REVIEW_PREFIX = "[Simulated YAML review:"
+_LIMITED_FALLBACKS = ("accept_default", "keyword_overlap")
 
 
 def _due_scripted_followup(golden: ConversationGolden, history: list[Message]) -> str | None:

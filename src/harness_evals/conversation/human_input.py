@@ -156,6 +156,10 @@ class UnresolvedHumanInputError(ValueError):
     """Raised when the golden provides no answer for a human-input request."""
 
 
+class FallbackLimitExceededError(RuntimeError):
+    """Raised when more questions were answered by fallback than ``max_fallback_answers`` allows."""
+
+
 @dataclass
 class IntentMatchMiss:
     """Recorded when elicitation intent matching fails or falls back to LLM."""

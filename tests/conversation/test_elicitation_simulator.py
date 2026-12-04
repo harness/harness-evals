@@ -748,6 +748,7 @@ async def test_rejected_review_hands_the_turn_to_the_next_scripted_revision():
             "intents": {"command": "mvn -B test"},
             "matchers": [{"intent": "command", "question_contains": ["test command"]}],
             "yaml": {"default_action": "reject"},
+            "match_strategy": "specific",
         },
     )
     review = {"review_id": "rev-1", "content": {"yaml": "pipeline: {}"}, "entity_info": {"entity_type": "pipeline_v1"}}
@@ -780,7 +781,11 @@ async def test_unanswerable_question_after_a_yaml_review_ends_the_conversation()
         mode=ConversationMode.SCRIPTED,
         turns=[Message(role="user", content="Create CI")],
         max_elicitation_rounds=4,
-        elicitation_hints={"intents": {"repository": "nginx"}, "yaml": {"default_action": "reject"}},
+        elicitation_hints={
+            "intents": {"repository": "nginx"},
+            "yaml": {"default_action": "reject"},
+            "match_strategy": "specific",
+        },
     )
     review = {"review_id": "rev-1", "content": {"yaml": "pipeline: {}"}, "entity_info": {"entity_type": "pipeline_v1"}}
 
@@ -939,3 +944,131 @@ def test_identical_scripted_followups_are_each_sent_after_their_own_review():
     assert _due_scripted_followup(golden, history) == repeat
     history.append(Message(role="user", content=repeat))
     assert _due_scripted_followup(golden, history) is None
+
+
+def _review_then_select_agent(select_options: list[dict]):
+    review = {"review_id": "rev-1", "content": {"yaml": "pipeline: {}"}, "entity_info": {"entity_type": "pipeline_v1"}}
+
+    async def agent_fn(messages: list[Message], human_input: dict | None = None) -> Message:
+        if human_input is None:
+            return Message(
+                role="assistant",
+                metadata={
+                    "pending_elicitation": {"type": "elicitation_yaml", "payload": review},
+                    "sse_events": {"elicitation_yaml": [review]},
+                },
+            )
+        if human_input.get("result", {}).get("selection"):
+            return Message(role="assistant", content="Done.")
+        return Message(
+            role="assistant",
+            metadata={
+                "pending_elicitation": {
+                    "type": "elicitation_select",
+                    "payload": {
+                        "review_id": "ask-change",
+                        "content": {
+                            "question": "What would you like to change in the pipeline?",
+                            "options": select_options,
+                        },
+                    },
+                }
+            },
+        )
+
+    return agent_fn
+
+
+def _reject_golden(**extra_hints) -> ConversationGolden:
+    return ConversationGolden(
+        scenario="Create CI",
+        expected_outcome="Reviewed",
+        mode=ConversationMode.SCRIPTED,
+        turns=[Message(role="user", content="Create CI")],
+        max_elicitation_rounds=4,
+        elicitation_hints={
+            "intents": {"repository": "nginx"},
+            "llm_on_miss": False,
+            "yaml": {"default_action": "reject"},
+            **extra_hints,
+        },
+    )
+
+
+@pytest.mark.unit
+async def test_unanswerable_question_after_a_yaml_review_still_raises_without_specific_mode():
+    agent_fn = _review_then_select_agent([{"id": "0", "label": "Build command"}, {"id": "1", "label": "Pipeline name"}])
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+
+    with pytest.raises(ValueError, match="Unresolved elicitation_select"):
+        await simulator.simulate(_reject_golden(), agent_fn)
+
+
+@pytest.mark.unit
+async def test_rejected_review_keeps_plain_text_followups_without_specific_mode():
+    golden = ConversationGolden(
+        scenario="Add caching",
+        expected_outcome="Reviewed",
+        mode=ConversationMode.SCRIPTED,
+        turns=[Message(role="user", content="Make our Maven CI faster with caching.")],
+        max_elicitation_rounds=4,
+        elicitation_hints={
+            "intents": {"command": "mvn -B test"},
+            "matchers": [{"intent": "command", "question_contains": ["test command"]}],
+            "yaml": {"default_action": "reject"},
+        },
+    )
+    review = {"review_id": "rev-1", "content": {"yaml": "pipeline: {}"}, "entity_info": {"entity_type": "pipeline_v1"}}
+
+    async def agent_fn(messages: list[Message], human_input: dict | None = None) -> Message:
+        if human_input is None and not any((m.metadata or {}).get("plain_text_followup") for m in messages):
+            return Message(
+                role="assistant",
+                metadata={
+                    "pending_elicitation": {"type": "elicitation_yaml", "payload": review},
+                    "sse_events": {"elicitation_yaml": [review]},
+                },
+            )
+        if human_input is None:
+            return Message(role="assistant", content="Updated.")
+        return Message(role="assistant", content="Cancelled. What would you like to change, e.g. the test command?")
+
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+    eval_case = await simulator.simulate(golden, agent_fn)
+
+    assert [m for m in eval_case.messages if (m.metadata or {}).get("plain_text_followup")]
+
+
+@pytest.mark.unit
+async def test_fallback_answers_over_the_limit_fail_the_run():
+    from harness_evals.conversation.human_input import FallbackLimitExceededError
+
+    agent_fn = _review_then_select_agent([{"id": "0", "label": "Looks good"}, {"id": "1", "label": "Change the name"}])
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+    golden = _reject_golden(match_strategy="specific", on_unmatched="accept", max_fallback_answers=0)
+
+    with pytest.raises(FallbackLimitExceededError, match="max_fallback_answers is 0"):
+        await simulator.simulate(golden, agent_fn)
+
+
+@pytest.mark.unit
+async def test_fallback_answers_within_the_limit_are_reported():
+    agent_fn = _review_then_select_agent([{"id": "0", "label": "Looks good"}, {"id": "1", "label": "Change the name"}])
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+    golden = _reject_golden(match_strategy="specific", on_unmatched="accept", max_fallback_answers=1)
+
+    eval_case = await simulator.simulate(golden, agent_fn)
+
+    assert eval_case.metadata["elicitation_fallback_answers"] == 1
+
+
+@pytest.mark.unit
+async def test_stop_after_yaml_review_counts_toward_the_fallback_limit():
+    from harness_evals.conversation.human_input import FallbackLimitExceededError
+
+    agent_fn = _review_then_select_agent([{"id": "0", "label": "Build command"}, {"id": "1", "label": "Pipeline name"}])
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+    golden = _reject_golden(match_strategy="specific", max_fallback_answers=0)
+
+    with pytest.raises(FallbackLimitExceededError):
+        await simulator.simulate(golden, agent_fn)

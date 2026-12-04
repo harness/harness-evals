@@ -51,6 +51,11 @@ _ANSWER_ONLY_ASKED = (
     "\nAnswer only the fields and question in this payload. Do not volunteer details from the\n"
     "context that the payload does not request, and leave unrequested fields out."
 )
+_SPECIFIC_FORM_RULES = (
+    "\nFill each field from the context item that describes the same thing; never reuse one\n"
+    "context value (for example the source repository) for a different field (for example the image name).\n"
+    + _ANSWER_ONLY_ASKED
+)
 
 _LLM_RESULT_BASE = {
     "success": {"type": "boolean"},
@@ -248,10 +253,7 @@ Result field guide by type:
 - elicitation_free_text: include free_text with a concise answer
 - elicitation_select: include selection set to an offered option LABEL (never the numeric id)
 - elicitation_multi_select: include selections as an array of offered option LABELS
-
-Fill each field from the context item that describes the same thing; never reuse one
-context value (for example the source repository) for a different field (for example the image name).
-{_ANSWER_ONLY_ASKED if is_specific(golden) else ""}
+{_SPECIFIC_FORM_RULES if is_specific(golden) else ""}
 Always set success=true."""
 
         raw = await self.llm.generate_json(prompt, _llm_schema_for_pending(pending))
@@ -317,7 +319,7 @@ Always set success=true."""
                 )
             ):
                 form_values[label] = selected
-            elif field_type == "text" and not options and field.get("required") is not True:
+            elif is_specific(golden) and field_type == "text" and not options and field.get("required") is not True:
                 optional_blanks.append((label, intent))
             else:
                 self._raise_unresolved(

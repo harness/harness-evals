@@ -243,7 +243,9 @@ def _command_form(custom_field: dict) -> PendingHumanInput:
 @pytest.mark.unit
 async def test_form_leaves_unscripted_optional_text_field_blank_beside_answered_fields():
     golden = _golden(
-        intents={"command": "mvn -B test"}, matchers=[{"intent": "command", "question_contains": ["command"]}]
+        intents={"command": "mvn -B test"},
+        matchers=[{"intent": "command", "question_contains": ["command"]}],
+        match_strategy="specific",
     )
     pending = _command_form({"label": "Notes (fill if you chose the fixed option)", "type": "text"})
     adapter = HarnessSseElicitationAdapter()
@@ -253,6 +255,16 @@ async def test_form_leaves_unscripted_optional_text_field_blank_beside_answered_
         "Notes (fill if you chose the fixed option)": "",
     }
     assert [miss.fallback for miss in adapter.intent_misses] == ["optional_blank"]
+
+
+@pytest.mark.unit
+async def test_form_still_raises_for_unscripted_optional_text_field_without_specific_mode():
+    golden = _golden(
+        intents={"command": "mvn -B test"}, matchers=[{"intent": "command", "question_contains": ["command"]}]
+    )
+    pending = _command_form({"label": "Notes", "type": "text"})
+    with pytest.raises(ValueError, match="Unresolved elicitation_form"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
 
 
 @pytest.mark.unit

@@ -5,6 +5,31 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0]
+
+### Added
+
+- Opt-in `elicitation_hints.match_strategy: specific` for conversation goldens. In specific
+  mode the simulated user ranks matchers by phrase specificity, resolves form fields by key
+  as well as label, matches options on whole words, answers several asked facts in one reply,
+  sends later scripted turns verbatim after each new YAML review, leaves unscripted optional
+  text fields blank, does not answer follow-ups after a rejected review, and stops cleanly
+  (`stopped_after_yaml_review`) when an unscripted question arrives after a YAML review.
+- Opt-in `elicitation_hints.on_unmatched: accept`: an unmatched choice is answered with the
+  single recommended or proceed option and recorded as an intent miss
+  (`fallback: accept_default`).
+- Opt-in `elicitation_hints.max_fallback_answers`: the run fails with
+  `FallbackLimitExceededError` once more questions than the limit were answered by
+  `accept_default`, `keyword_overlap`, or a stop after the YAML review. The count is reported
+  as `metadata["elicitation_fallback_answers"]`.
+- `UnresolvedHumanInputError` (a `ValueError`) is raised when a golden has no answer for a
+  human-input request.
+
+### Changed
+
+- Goldens that do not set `match_strategy: specific` keep the previous matching, prompts and
+  error behaviour.
+
 ## [0.30.0]
 
 ### Added

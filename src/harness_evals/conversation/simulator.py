@@ -27,8 +27,12 @@ from harness_evals.conversation.human_input import (
     UnresolvedHumanInputError,
     intents,
     is_specific,
+    record_run_fallback,
     resolve_intent,
     resolve_intents,
+    run_fallbacks,
+    stop_tracking_run_fallbacks,
+    track_run_fallbacks,
 )
 from harness_evals.core.eval_case import EvalCase
 from harness_evals.core.types import Message, ToolCall
@@ -160,8 +164,18 @@ class ConversationSimulator:
         golden: ConversationGolden,
         agent_fn: Callable[[list[Message]], Awaitable[Message]],
     ) -> EvalCase:
+        token = track_run_fallbacks()
+        try:
+            return await self._simulate_tracked(golden, agent_fn)
+        finally:
+            stop_tracking_run_fallbacks(token)
+
+    async def _simulate_tracked(
+        self,
+        golden: ConversationGolden,
+        agent_fn: Callable[[list[Message]], Awaitable[Message]],
+    ) -> EvalCase:
         self._reset_adapter_intent_misses()
-        self._stops_after_review = 0
         if golden.mode == ConversationMode.REPLAY:
             return self._replay(golden)
         if golden.mode == ConversationMode.SCRIPTED:
@@ -179,7 +193,7 @@ class ConversationSimulator:
             assistant_msg = await self._resolve_elicitations(golden, agent_fn, history, assistant_msg)
             await self._post_elicitation_settle(history)
 
-            if await self._should_stop(golden, history):
+            if _stopped_after_yaml_review(assistant_msg) or await self._should_stop(golden, history):
                 break
 
         return self._build_eval_case(golden, history)
@@ -313,6 +327,8 @@ class ConversationSimulator:
             assistant_msg = await self._resolve_elicitations(golden, agent_fn, history, assistant_msg)
             await self._post_elicitation_settle(history)
             turns_used += 1
+            if _stopped_after_yaml_review(assistant_msg):
+                break
 
             next_id = graph.resolve_next(current, assistant_msg)
             if next_id is not None:
@@ -549,9 +565,11 @@ class ConversationSimulator:
                         "reason": str(exc)[:240],
                     }
                 )
-                self._stops_after_review += 1
+                record_run_fallback(_STOPPED_AFTER_YAML_REVIEW)
                 self._enforce_fallback_limit(golden)
-                return _finalize_elicitation(assistant_msg, trace, rounds)
+                finalized = _finalize_elicitation(assistant_msg, trace, rounds)
+                finalized.metadata[_STOPPED_AFTER_YAML_REVIEW] = True
+                return finalized
             self._enforce_fallback_limit(golden)
             simulated_user = _simulated_user_message(pending, human_input)
             if (
@@ -651,10 +669,9 @@ class ConversationSimulator:
             "when human-input simulation is enabled"
         )
 
-    def _fallback_answer_count(self) -> int:
-        misses = self._adapter_intent_misses() or []
-        limited = sum(1 for miss in misses if miss.get("fallback") in _LIMITED_FALLBACKS)
-        return limited + getattr(self, "_stops_after_review", 0)
+    @staticmethod
+    def _fallback_answer_count() -> int:
+        return sum(1 for fallback in run_fallbacks() if fallback in _LIMITED_FALLBACKS)
 
     def _enforce_fallback_limit(self, golden: ConversationGolden) -> None:
         """Fail the run once fallback answers exceed ``elicitation_hints.max_fallback_answers``."""
@@ -720,7 +737,12 @@ def _assistant_turn_latencies(messages: list[Message] | None) -> list[float]:
 
 
 _YAML_REVIEW_PREFIX = "[Simulated YAML review:"
-_LIMITED_FALLBACKS = ("accept_default", "keyword_overlap")
+_STOPPED_AFTER_YAML_REVIEW = "stopped_after_yaml_review"
+_LIMITED_FALLBACKS = ("accept_default", "keyword_overlap", _STOPPED_AFTER_YAML_REVIEW)
+
+
+def _stopped_after_yaml_review(assistant_msg: Message) -> bool:
+    return bool((assistant_msg.metadata or {}).get(_STOPPED_AFTER_YAML_REVIEW))
 
 
 def _due_scripted_followup(golden: ConversationGolden, history: list[Message]) -> str | None:

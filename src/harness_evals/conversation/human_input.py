@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC, abstractmethod
+from contextvars import ContextVar, Token
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -189,9 +190,33 @@ def is_specific(golden: ConversationGolden) -> bool:
     return (golden.elicitation_hints or {}).get("match_strategy") == "specific"
 
 
+_RUN_FALLBACKS: ContextVar[list[str] | None] = ContextVar("harness_evals_run_fallbacks", default=None)
+
+
+def track_run_fallbacks() -> Token:
+    """Start recording this run's fallback answers; concurrent runs each see their own list."""
+    return _RUN_FALLBACKS.set([])
+
+
+def stop_tracking_run_fallbacks(token: Token) -> None:
+    _RUN_FALLBACKS.reset(token)
+
+
+def record_run_fallback(fallback: str) -> None:
+    run = _RUN_FALLBACKS.get()
+    if run is not None:
+        run.append(fallback)
+
+
+def run_fallbacks() -> list[str]:
+    return list(_RUN_FALLBACKS.get() or [])
+
+
 def record_intent_miss(misses: list[IntentMatchMiss], miss: IntentMatchMiss) -> None:
     """Append an intent miss and emit a WARNING log."""
     misses.append(miss)
+    if miss.fallback:
+        record_run_fallback(miss.fallback)
     _logger.warning("Elicitation intent miss: %s", compact_json(asdict(miss)))
 
 

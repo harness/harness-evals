@@ -410,6 +410,18 @@ def test_select_would_miss_false_when_option_matches():
 
 
 @pytest.mark.unit
+def test_select_would_miss_ignores_other_intent_values_when_the_question_matched():
+    adapter = HarnessSseElicitationAdapter()
+    golden = _golden(
+        match_strategy="specific",
+        intents={"region": "Mars", "repository": "nginx"},
+        matchers=[{"intent": "region", "question_contains": ["region"]}],
+    )
+    payload = {"content": {"question": "Which region?", "options": [{"label": "US"}, {"label": "nginx"}]}}
+    assert adapter._select_would_miss(payload, golden) is True
+
+
+@pytest.mark.unit
 def test_multi_select_would_miss_true_when_no_intent_resolves():
     adapter = HarnessSseElicitationAdapter()
     golden = _golden(intents={})

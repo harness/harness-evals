@@ -551,9 +551,9 @@ Always set success=true."""
             return False
         if not is_specific(golden):
             return True
-        return (
-            _unique_intent_option(options, golden) is None and _keyword_intent_option(options, golden, intent) is None
-        )
+        return (intent is not None or _unique_intent_option(options, golden) is None) and _keyword_intent_option(
+            options, golden, intent
+        ) is None
 
     def _multi_select_would_miss(self, payload: dict, golden: ConversationGolden) -> bool:
         content = payload.get("content") or {}

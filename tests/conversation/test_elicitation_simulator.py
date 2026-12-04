@@ -1072,3 +1072,43 @@ async def test_stop_after_yaml_review_counts_toward_the_fallback_limit():
 
     with pytest.raises(FallbackLimitExceededError):
         await simulator.simulate(golden, agent_fn)
+
+
+@pytest.mark.unit
+async def test_concurrent_goldens_count_fallbacks_separately():
+    agent_fn = _review_then_select_agent([{"id": "0", "label": "Build command"}, {"id": "1", "label": "Pipeline name"}])
+    simulator = ConversationSimulator(simulator_llm=StopLLM(), elicitation_simulator=ElicitationSimulator())
+    goldens = [_reject_golden(match_strategy="specific", max_fallback_answers=1) for _ in range(2)]
+
+    eval_cases = await simulator.simulate_batch(goldens, agent_fn)
+
+    assert [case.metadata["elicitation_fallback_answers"] for case in eval_cases] == [1, 1]
+
+
+@pytest.mark.unit
+async def test_stop_after_yaml_review_ends_a_simulated_conversation():
+    agent_fn = _review_then_select_agent([{"id": "0", "label": "Build command"}, {"id": "1", "label": "Pipeline name"}])
+    calls = 0
+
+    async def counting_agent(messages: list[Message], human_input: dict | None = None) -> Message:
+        nonlocal calls
+        calls += 1
+        return await agent_fn(messages, human_input)
+
+    golden = _reject_golden(match_strategy="specific")
+    golden.mode = ConversationMode.SIMULATE
+    golden.max_turns = 5
+
+    class NeverAchievedLLM(StopLLM):
+        async def generate(self, prompt: str, **kwargs) -> str:
+            return "Keep going."
+
+        async def generate_json(self, prompt: str, schema: dict, **kwargs) -> dict:
+            return {"achieved": False, "reasoning": "not yet"}
+
+    simulator = ConversationSimulator(simulator_llm=NeverAchievedLLM(), elicitation_simulator=ElicitationSimulator())
+
+    eval_case = await simulator.simulate(golden, counting_agent)
+
+    assert calls == 2
+    assert eval_case.metadata["elicitation_fallback_answers"] == 1

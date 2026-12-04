@@ -1083,6 +1083,9 @@ async def test_concurrent_goldens_count_fallbacks_separately():
     eval_cases = await simulator.simulate_batch(goldens, agent_fn)
 
     assert [case.metadata["elicitation_fallback_answers"] for case in eval_cases] == [1, 1]
+    assert [len(case.metadata.get("elicitation_intent_misses", [])) for case in eval_cases] == [
+        len(eval_cases[0].metadata.get("elicitation_intent_misses", []))
+    ] * 2
 
 
 @pytest.mark.unit

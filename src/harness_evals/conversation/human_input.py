@@ -7,7 +7,7 @@ import logging
 from abc import ABC, abstractmethod
 from contextvars import ContextVar, Token
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from harness_evals.conversation.golden import ConversationGolden
@@ -190,31 +190,46 @@ def is_specific(golden: ConversationGolden) -> bool:
     return (golden.elicitation_hints or {}).get("match_strategy") == "specific"
 
 
-_RUN_FALLBACKS: ContextVar[list[str] | None] = ContextVar("harness_evals_run_fallbacks", default=None)
+@dataclass
+class _RunTracking:
+    fallbacks: list[str] = field(default_factory=list)
+    intent_misses: list[IntentMatchMiss] = field(default_factory=list)
+
+
+_RUN_TRACKING: ContextVar[_RunTracking | None] = ContextVar("harness_evals_run_tracking", default=None)
 
 
 def track_run_fallbacks() -> Token:
-    """Start recording this run's fallback answers; concurrent runs each see their own list."""
-    return _RUN_FALLBACKS.set([])
+    """Start recording this run's intent misses and fallback answers; concurrent runs each see their own."""
+    return _RUN_TRACKING.set(_RunTracking())
 
 
 def stop_tracking_run_fallbacks(token: Token) -> None:
-    _RUN_FALLBACKS.reset(token)
+    _RUN_TRACKING.reset(token)
 
 
 def record_run_fallback(fallback: str) -> None:
-    run = _RUN_FALLBACKS.get()
+    run = _RUN_TRACKING.get()
     if run is not None:
-        run.append(fallback)
+        run.fallbacks.append(fallback)
 
 
 def run_fallbacks() -> list[str]:
-    return list(_RUN_FALLBACKS.get() or [])
+    run = _RUN_TRACKING.get()
+    return list(run.fallbacks) if run else []
+
+
+def run_intent_misses() -> list[IntentMatchMiss] | None:
+    """Return this run's intent misses, or None when no run is being tracked."""
+    run = _RUN_TRACKING.get()
+    return list(run.intent_misses) if run else None
 
 
 def record_intent_miss(misses: list[IntentMatchMiss], miss: IntentMatchMiss) -> None:
     """Append an intent miss and emit a WARNING log."""
     misses.append(miss)
+    if (run := _RUN_TRACKING.get()) is not None:
+        run.intent_misses.append(miss)
     if miss.fallback:
         record_run_fallback(miss.fallback)
     _logger.warning("Elicitation intent miss: %s", compact_json(asdict(miss)))

@@ -31,6 +31,7 @@ from harness_evals.conversation.human_input import (
     resolve_intent,
     resolve_intents,
     run_fallbacks,
+    run_intent_misses,
     stop_tracking_run_fallbacks,
     track_run_fallbacks,
 )
@@ -697,7 +698,9 @@ class ConversationSimulator:
         simulator = self.human_input_simulator
         if simulator is None or simulator.adapter is None:
             return None
-        misses = getattr(simulator.adapter, "intent_misses", None)
+        misses = run_intent_misses()
+        if misses is None:
+            misses = getattr(simulator.adapter, "intent_misses", None)
         if not misses:
             return None
         return [asdict(miss) for miss in misses]

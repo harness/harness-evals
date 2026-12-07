@@ -216,6 +216,67 @@ async def test_form_field_without_options_raises_unresolved():
     assert adapter.intent_misses[0].fallback == "unresolved"
 
 
+def _command_form(custom_field: dict) -> PendingHumanInput:
+    return PendingHumanInput.from_metadata(
+        {
+            "type": "elicitation_form",
+            "payload": {
+                "review_id": "r",
+                "content": {
+                    "fields": [
+                        {
+                            "label": "Which build command?",
+                            "type": "select",
+                            "options": [
+                                {"label": "mvn -B test", "value": "mvn -B test"},
+                                {"label": "Enter an exact fixed command", "value": "custom"},
+                            ],
+                        },
+                        custom_field,
+                    ]
+                },
+            },
+        }
+    )
+
+
+@pytest.mark.unit
+async def test_form_leaves_unscripted_optional_text_field_blank_beside_answered_fields():
+    golden = _golden(
+        intents={"command": "mvn -B test"},
+        matchers=[{"intent": "command", "question_contains": ["command"]}],
+        match_strategy="specific",
+    )
+    pending = _command_form({"label": "Notes (fill if you chose the fixed option)", "type": "text"})
+    adapter = HarnessSseElicitationAdapter()
+    result = await adapter.respond(pending, golden, [])
+    assert result["result"]["form_values"] == {
+        "Which build command?": "mvn -B test",
+        "Notes (fill if you chose the fixed option)": "",
+    }
+    assert [miss.fallback for miss in adapter.intent_misses] == ["optional_blank"]
+
+
+@pytest.mark.unit
+async def test_form_still_raises_for_unscripted_optional_text_field_without_specific_mode():
+    golden = _golden(
+        intents={"command": "mvn -B test"}, matchers=[{"intent": "command", "question_contains": ["command"]}]
+    )
+    pending = _command_form({"label": "Notes", "type": "text"})
+    with pytest.raises(ValueError, match="Unresolved elicitation_form"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+
+@pytest.mark.unit
+async def test_form_still_raises_for_unscripted_required_text_field():
+    golden = _golden(
+        intents={"command": "mvn -B test"}, matchers=[{"intent": "command", "question_contains": ["command"]}]
+    )
+    pending = _command_form({"label": "Notes", "type": "text", "required": True})
+    with pytest.raises(ValueError, match="Unresolved elicitation_form"):
+        await HarnessSseElicitationAdapter().respond(pending, golden, [])
+
+
 # -- _select_response / _multi_select_response edge branches ------------------
 
 
@@ -346,6 +407,18 @@ def test_select_would_miss_false_when_option_matches():
     golden = _golden(intents={"region": "EU"}, matchers=[{"intent": "region", "question_contains": ["region"]}])
     payload = {"content": {"question": "Which region?", "options": [{"label": "US"}, {"label": "EU"}]}}
     assert adapter._select_would_miss(payload, golden) is False
+
+
+@pytest.mark.unit
+def test_select_would_miss_ignores_other_intent_values_when_the_question_matched():
+    adapter = HarnessSseElicitationAdapter()
+    golden = _golden(
+        match_strategy="specific",
+        intents={"region": "Mars", "repository": "nginx"},
+        matchers=[{"intent": "region", "question_contains": ["region"]}],
+    )
+    payload = {"content": {"question": "Which region?", "options": [{"label": "US"}, {"label": "nginx"}]}}
+    assert adapter._select_would_miss(payload, golden) is True
 
 
 @pytest.mark.unit

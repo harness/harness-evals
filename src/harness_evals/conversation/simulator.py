@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, replace
 from typing import Any, Protocol
@@ -20,10 +21,19 @@ from harness_evals.conversation.graph import (
     StopNode,
 )
 from harness_evals.conversation.human_input import (
+    FallbackLimitExceededError,
     HumanInputSimulator,
     PendingHumanInput,
+    UnresolvedHumanInputError,
     intents,
+    is_specific,
+    record_run_fallback,
     resolve_intent,
+    resolve_intents,
+    run_fallbacks,
+    run_intent_misses,
+    stop_tracking_run_fallbacks,
+    track_run_fallbacks,
 )
 from harness_evals.core.eval_case import EvalCase
 from harness_evals.core.types import Message, ToolCall
@@ -44,7 +54,13 @@ _USER_PROMPT = """You are simulating a user in a conversation. Your goal is to a
 {history}
 
 Generate the next user message. Be natural and concise. Stay focused on achieving the scenario goal.
-Respond with ONLY the user message text, nothing else."""
+{focus_rule}Respond with ONLY the user message text, nothing else."""
+
+_FOCUS_RULE = (
+    "You are the user, never the assistant: answer the assistant's latest question instead of repeating it back.\n"
+    "When the context says what to say at a specific point, say exactly that at that point.\n"
+    "Answer only what the agent asked. Do not volunteer details from the context before the agent asks for them.\n"
+)
 
 _STOP_PROMPT = """You are evaluating whether a conversation has achieved its expected outcome.
 
@@ -149,6 +165,17 @@ class ConversationSimulator:
         golden: ConversationGolden,
         agent_fn: Callable[[list[Message]], Awaitable[Message]],
     ) -> EvalCase:
+        token = track_run_fallbacks()
+        try:
+            return await self._simulate_tracked(golden, agent_fn)
+        finally:
+            stop_tracking_run_fallbacks(token)
+
+    async def _simulate_tracked(
+        self,
+        golden: ConversationGolden,
+        agent_fn: Callable[[list[Message]], Awaitable[Message]],
+    ) -> EvalCase:
         self._reset_adapter_intent_misses()
         if golden.mode == ConversationMode.REPLAY:
             return self._replay(golden)
@@ -167,7 +194,7 @@ class ConversationSimulator:
             assistant_msg = await self._resolve_elicitations(golden, agent_fn, history, assistant_msg)
             await self._post_elicitation_settle(history)
 
-            if await self._should_stop(golden, history):
+            if _stopped_after_yaml_review(assistant_msg) or await self._should_stop(golden, history):
                 break
 
         return self._build_eval_case(golden, history)
@@ -189,6 +216,8 @@ class ConversationSimulator:
     async def _generate_user_message(self, golden: ConversationGolden, history: list[Message]) -> str:
         if not history and golden.initial_prompt:
             return golden.initial_prompt
+        if is_specific(golden) and (followup := _due_scripted_followup(golden, history)) is not None:
+            return followup
 
         persona_section = f"**Your persona**: {golden.user_persona}" if golden.user_persona else ""
         context_section = f"**Background context**: {'; '.join(golden.context)}" if golden.context else ""
@@ -203,6 +232,7 @@ class ConversationSimulator:
             persona_section=persona_section,
             context_section=context_section,
             history=history_text,
+            focus_rule=_FOCUS_RULE if is_specific(golden) else "",
         )
         return await self._require_llm().generate(prompt)
 
@@ -298,6 +328,8 @@ class ConversationSimulator:
             assistant_msg = await self._resolve_elicitations(golden, agent_fn, history, assistant_msg)
             await self._post_elicitation_settle(history)
             turns_used += 1
+            if _stopped_after_yaml_review(assistant_msg):
+                break
 
             next_id = graph.resolve_next(current, assistant_msg)
             if next_id is not None:
@@ -327,6 +359,7 @@ class ConversationSimulator:
             persona_section=persona_section,
             context_section=context_section,
             history=history_text,
+            focus_rule=_FOCUS_RULE if is_specific(golden) else "",
         )
         return await self._require_llm().generate(prompt)
 
@@ -369,6 +402,8 @@ class ConversationSimulator:
         intent_misses = self._adapter_intent_misses()
         if intent_misses:
             metadata["elicitation_intent_misses"] = intent_misses
+        if fallback_answers := self._fallback_answer_count():
+            metadata["elicitation_fallback_answers"] = fallback_answers
 
         expanded_messages = _history_with_chronological_tool_events(
             history, _expected_tool_names(golden.expected_tool_calls)
@@ -423,15 +458,23 @@ class ConversationSimulator:
 
         trace: list[dict[str, Any]] = []
         used_plain_text_intents: set[str] = set()
+        review_rejected = False
         rounds = 0
         while rounds < golden.max_elicitation_rounds:
             pending = _pending_human_input(assistant_msg)
             if pending is None:
-                followup = _plain_text_followup(
-                    golden,
-                    assistant_msg,
-                    used_intents=used_plain_text_intents,
-                    resolvers=self.plain_text_followup_resolvers,
+                # After a rejected review the turn is over: the next scripted turn carries the
+                # user's revision, so answering "what would you like to change?" from intents
+                # would invent one.
+                followup = (
+                    None
+                    if review_rejected
+                    else _plain_text_followup(
+                        golden,
+                        assistant_msg,
+                        used_intents=used_plain_text_intents,
+                        resolvers=self.plain_text_followup_resolvers,
+                    )
                 )
                 if followup is not None:
                     for intent_key in followup.get("intents") or [followup["intent"]]:
@@ -509,8 +552,33 @@ class ConversationSimulator:
                 pending.type,
                 pending.correlation_id,
             )
-            human_input = await self.human_input_simulator.respond(pending, golden, history)
+            try:
+                human_input = await self.human_input_simulator.respond(pending, golden, history)
+            except UnresolvedHumanInputError as exc:
+                if not (is_specific(golden) and accumulated_sse.get("elicitation_yaml")):
+                    raise
+                _logger.info("Stopping after the YAML review: no scripted answer for %s (%s)", pending.type, exc)
+                trace.append(
+                    {
+                        "round": rounds + 1,
+                        "kind": "stopped_after_yaml_review",
+                        "pending_type": pending.type,
+                        "reason": str(exc)[:240],
+                    }
+                )
+                record_run_fallback(_STOPPED_AFTER_YAML_REVIEW)
+                self._enforce_fallback_limit(golden)
+                finalized = _finalize_elicitation(assistant_msg, trace, rounds)
+                finalized.metadata[_STOPPED_AFTER_YAML_REVIEW] = True
+                return finalized
+            self._enforce_fallback_limit(golden)
             simulated_user = _simulated_user_message(pending, human_input)
+            if (
+                is_specific(golden)
+                and pending.type == "elicitation_yaml"
+                and human_input.get("event_type") == "action_cancelled"
+            ):
+                review_rejected = True
             history.append(simulated_user)
             trace.append(
                 {
@@ -602,6 +670,22 @@ class ConversationSimulator:
             "when human-input simulation is enabled"
         )
 
+    @staticmethod
+    def _fallback_answer_count() -> int:
+        return sum(1 for fallback in run_fallbacks() if fallback in _LIMITED_FALLBACKS)
+
+    def _enforce_fallback_limit(self, golden: ConversationGolden) -> None:
+        """Fail the run once fallback answers exceed ``elicitation_hints.max_fallback_answers``."""
+        limit = (golden.elicitation_hints or {}).get("max_fallback_answers")
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            return
+        count = self._fallback_answer_count()
+        if count > limit:
+            raise FallbackLimitExceededError(
+                f"{count} agent question(s) answered by fallback ({', '.join(_LIMITED_FALLBACKS)} "
+                f"or a stop after the YAML review); max_fallback_answers is {limit}"
+            )
+
     def _reset_adapter_intent_misses(self) -> None:
         simulator = self.human_input_simulator
         if simulator is None or simulator.adapter is None:
@@ -614,7 +698,9 @@ class ConversationSimulator:
         simulator = self.human_input_simulator
         if simulator is None or simulator.adapter is None:
             return None
-        misses = getattr(simulator.adapter, "intent_misses", None)
+        misses = run_intent_misses()
+        if misses is None:
+            misses = getattr(simulator.adapter, "intent_misses", None)
         if not misses:
             return None
         return [asdict(miss) for miss in misses]
@@ -651,6 +737,46 @@ def _assistant_turn_latencies(messages: list[Message] | None) -> list[float]:
         if value >= 0:
             out.append(value)
     return out
+
+
+_YAML_REVIEW_PREFIX = "[Simulated YAML review:"
+_STOPPED_AFTER_YAML_REVIEW = "stopped_after_yaml_review"
+_LIMITED_FALLBACKS = ("accept_default", "keyword_overlap", _STOPPED_AFTER_YAML_REVIEW)
+
+
+def _stopped_after_yaml_review(assistant_msg: Message) -> bool:
+    return bool((assistant_msg.metadata or {}).get(_STOPPED_AFTER_YAML_REVIEW))
+
+
+def _due_scripted_followup(golden: ConversationGolden, history: list[Message]) -> str | None:
+    """Next scripted follow-up turn once the agent has shown another YAML review.
+
+    A simulate golden's ``turns`` after the first are revisions the user makes
+    after seeing a draft; sending them verbatim keeps the LLM user from
+    spending its turns on something else.
+    """
+    followups = [
+        turn.content
+        for turn in (golden.turns or [])[1:]
+        if turn.role == "user" and turn.content and turn.content != golden.initial_prompt
+    ]
+    if not followups:
+        return None
+    user_texts = [message.content or "" for message in history if message.role == "user"]
+    delivered = 0
+    for text in user_texts:
+        if delivered < len(followups) and text == followups[delivered]:
+            delivered += 1
+    last_followup_at = -1
+    seen = 0
+    for index, text in enumerate(user_texts):
+        if seen < len(followups) and text == followups[seen]:
+            last_followup_at = index
+            seen += 1
+    reviews_after = sum(1 for text in user_texts[last_followup_at + 1 :] if text.startswith(_YAML_REVIEW_PREFIX))
+    if delivered < len(followups) and reviews_after:
+        return followups[delivered]
+    return None
 
 
 def _simulated_user_message(pending: PendingHumanInput, human_input: dict) -> Message:
@@ -747,6 +873,48 @@ def _sse_contains_any_tool(accumulated_sse: dict[str, list], tool_names: list[st
     return False
 
 
+def _longest_phrase_span(question: str, golden: ConversationGolden, intent: str) -> tuple[int, int] | None:
+    """Return the (start, end) of the longest matcher phrase for ``intent`` in ``question``."""
+    lowered = question.lower()
+    best: tuple[int, int] | None = None
+    for matcher in (golden.elicitation_hints or {}).get("matchers", []):
+        if not isinstance(matcher, dict) or str(matcher.get("intent")) != intent:
+            continue
+        raw = matcher.get("question_contains") or matcher.get("question_contains_all") or []
+        phrases = [str(p).lower() for p in ([raw] if isinstance(raw, str) else raw)]
+        for phrase in phrases:
+            if not phrase:
+                continue
+            start = lowered.find(phrase)
+            if start < 0:
+                continue
+            span = (start, start + len(phrase))
+            if best is None or (span[1] - span[0]) > (best[1] - best[0]):
+                best = span
+    return best
+
+
+def _drop_nested_intents(question: str, golden: ConversationGolden, asked: list[str]) -> list[str]:
+    """Drop an intent whose matched phrase sits inside a longer match of another intent."""
+    spans = {key: _longest_phrase_span(question, golden, key) for key in asked}
+    kept = []
+    for key in asked:
+        span = spans.get(key)
+        if span is None:
+            kept.append(key)
+            continue
+        nested = False
+        for other, other_span in spans.items():
+            if other == key or other_span is None:
+                continue
+            if other_span[0] <= span[0] and span[1] <= other_span[1] and other_span != span:
+                nested = True
+                break
+        if not nested:
+            kept.append(key)
+    return kept
+
+
 def _plain_text_followup(
     golden: ConversationGolden,
     assistant_msg: Message,
@@ -759,8 +927,9 @@ def _plain_text_followup(
     if not golden.elicitation_hints or not content.strip():
         return None
 
-    question_scope = _plain_text_question_scope(content)
-    if not question_scope or not _looks_like_user_question(question_scope):
+    specific = is_specific(golden)
+    question_scope = _plain_text_question_scope(content, specific=specific)
+    if not question_scope or not _looks_like_user_question(question_scope, specific=specific):
         return None
 
     match_scope = question_scope
@@ -768,6 +937,17 @@ def _plain_text_followup(
         resolved = resolver(golden, match_scope, used_intents=used_intents)
         if resolved is not None:
             return resolved
+
+    answers = intents(golden)
+    asked = [
+        key
+        for key in resolve_intents(match_scope, golden, plain_text=True)
+        if key not in used_intents and answers.get(key)
+    ]
+    asked = _drop_nested_intents(match_scope, golden, asked)
+    if specific and len(asked) > 1:
+        lines = [f"{key.replace('_', ' ').capitalize()}: {answers[key]}" for key in asked]
+        return {"intent": asked[0], "answer": "\n".join(lines), "intents": asked}
 
     intent = resolve_intent(match_scope, golden, plain_text=True)
     if intent and intent not in used_intents:
@@ -778,7 +958,7 @@ def _plain_text_followup(
     return None
 
 
-def _plain_text_question_scope(content: str) -> str:
+def _plain_text_question_scope(content: str, *, specific: bool = False) -> str:
     """Return the assistant text slice to scan for follow-up intent matchers.
 
     Long reports often mention scope keywords in prose (e.g. "Account level"
@@ -804,13 +984,13 @@ def _plain_text_question_scope(content: str) -> str:
             return text[idx:].strip()
 
     paragraphs = [paragraph.strip() for paragraph in text.split("\n\n") if paragraph.strip()]
-    if paragraphs and _looks_like_user_question(paragraphs[-1]):
+    if paragraphs and _looks_like_user_question(paragraphs[-1], specific=specific):
         return paragraphs[-1]
 
-    return text if _looks_like_user_question(text) else ""
+    return text if _looks_like_user_question(text, specific=specific) else ""
 
 
-def _looks_like_user_question(content: str) -> bool:
+def _looks_like_user_question(content: str, *, specific: bool = False) -> bool:
     text = content.strip()
     if not text:
         return False
@@ -827,7 +1007,13 @@ def _looks_like_user_question(content: str) -> bool:
             "can you ",
             "could you ",
         )
-    )
+    ) or (specific and _USER_REQUEST_RE.search(lowered) is not None)
+
+
+_USER_REQUEST_RE = re.compile(
+    r"\bplease (?:share|provide|enter|specify|tell me|confirm|let me know|reply|respond|send|give|type|choose|select|pick)\b"
+    r"|\bi (?:still )?need (?:the|your|to know)\b|\b(?:reply|respond) with\b"
+)
 
 
 def _merge_sse_events(accumulator: dict[str, list], metadata: dict | None) -> dict[str, list]:

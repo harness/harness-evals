@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from harness_evals.llm._schema import make_strict_schema
@@ -35,6 +36,9 @@ class OpenAILLM(BaseLLM):
 
     API key resolution: constructor ``api_key`` > ``OPENAI_API_KEY`` env var.
 
+    ``extra_headers`` adds client-wide headers to completion requests. It cannot override
+    the SDK-managed ``Authorization`` header.
+
     For the Harness LLM gateway (PAT via ``x-api-key``), use
     :class:`~harness_evals.llm.harness_gateway.HarnessGatewayOpenAILLM` instead.
     """
@@ -52,6 +56,7 @@ class OpenAILLM(BaseLLM):
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
         max_retries: int | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> None:
         try:
             import openai  # noqa: F811
@@ -73,6 +78,11 @@ class OpenAILLM(BaseLLM):
             client_kwargs["base_url"] = base_url
         if organization:
             client_kwargs["organization"] = organization
+        if extra_headers:
+            headers = dict(extra_headers)
+            if any(name.strip().lower() == "authorization" for name in headers):
+                raise ValueError("extra_headers cannot set Authorization; use api_key instead")
+            client_kwargs["default_headers"] = headers
         self._client = openai.AsyncOpenAI(**client_kwargs)
 
     def _pricing_model(self) -> str:

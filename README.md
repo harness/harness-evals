@@ -131,6 +131,10 @@ judge_llm: {provider: openai, name: gpt-4o, api_key: "${JUDGE_KEY}"}
 
 If no `api_key` is specified, the provider falls back to its default env var (e.g. `OPENAI_API_KEY`).
 
+When constructing `OpenAILLM` directly, pass `extra_headers={"X-Request-Source": "my-eval"}`
+to add headers to both `generate()` and `generate_json()` requests. Authentication still uses
+`api_key` or `OPENAI_API_KEY`; `extra_headers` cannot set `Authorization`.
+
 For OpenAI, Anthropic, their Bedrock variants, and the Harness LLM gateway, set
 `max_retries: 0` on `judge_llm` to disable automatic retries in the underlying SDK client.
 Alternatively, pass `max_retries=0` to those provider constructors, or set

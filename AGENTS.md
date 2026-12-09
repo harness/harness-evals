@@ -385,6 +385,15 @@ def test_my_metric_failure():
 
 6. **Run tests** — `pytest tests/ -v`
 
+## LLM Provider Contracts
+
+- `OpenAILLM(extra_headers=...)` is a direct SDK constructor option for additional
+  chat request headers. Preserve normal API key resolution and reject overrides of
+  `Authorization` regardless of case. Do not add gateway-specific headers here.
+- Bedrock bearer auth does not require `anthropic[bedrock]`. A future opt-in SigV4
+  path needs that upstream extra and offline transport tests with the pinned client;
+  explicitly verify that an ambient Bedrock bearer token cannot take precedence.
+
 ## Trace Adapter Contracts
 
 - Shared flat-span adaptation lives in `adapters/trace.py`; importer hydration

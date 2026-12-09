@@ -1,6 +1,7 @@
 """Tests for LLM abstraction with mocked providers."""
 
 import sys
+from functools import partial
 from unittest.mock import MagicMock
 
 import pytest
@@ -188,6 +189,21 @@ class TestOpenAILLMParams:
             {"role": "system", "content": "You are a judge."},
             {"role": "user", "content": "Score this answer."},
         ]
+
+    def test_extra_headers_are_snapshotted_in_client_defaults(self) -> None:
+        headers = {"X-Request-Source": "original"}
+        llm = self._make(extra_headers=headers)
+        headers["X-Request-Source"] = "changed"
+
+        defaults = sys.modules["openai"].AsyncOpenAI.call_args.kwargs["default_headers"]
+        assert defaults == {"X-Request-Source": "original"}
+        assert "original" not in repr(llm)
+
+    @pytest.mark.parametrize("name", ["Authorization", "aUtHoRiZaTiOn", " authorization "])
+    def test_extra_headers_cannot_replace_authorization(self, name: str) -> None:
+        with pytest.raises(ValueError, match="^extra_headers cannot set Authorization; use api_key instead$"):
+            self._make(extra_headers={name: "sentinel-header-value"})
+        sys.modules["openai"].AsyncOpenAI.assert_not_called()
 
     def test_positional_arg_backward_compat(self):
         """Existing callers using positional args still work."""
@@ -464,6 +480,48 @@ class TestAnthropicLLMParams:
         assert llm.max_tokens == 2048
         assert llm.top_p is None
         assert llm.top_k is None
+
+
+@pytest.mark.unit
+async def test_openai_extra_headers_reach_both_completion_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    httpx = pytest.importorskip("httpx")
+    openai = pytest.importorskip("openai")
+    from harness_evals.llm.openai import OpenAILLM
+
+    received = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        received.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "completion-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4o",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"ok": true}'},
+                    }
+                ],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(openai, "AsyncOpenAI", partial(openai.AsyncOpenAI, http_client=client))
+        monkeypatch.setenv("OPENAI_API_KEY", "placeholder-openai-key")
+        llm = OpenAILLM(base_url="https://example.test/v1", extra_headers={"X-Request-Source": "eval"})
+
+        assert await llm.generate("text") == '{"ok": true}'
+        assert await llm.generate_json("json", {"type": "object"}) == {"ok": True}
+
+    assert len(received) == 2
+    for request in received:
+        assert request.url.path == "/v1/chat/completions"
+        assert request.headers["X-Request-Source"] == "eval"
+        assert request.headers["Authorization"] == "Bearer placeholder-openai-key"
 
 
 @pytest.mark.unit

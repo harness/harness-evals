@@ -7,8 +7,9 @@ Two clients, each subclassing its direct-API counterpart and overriding only wha
 - ``BedrockOpenAILLM`` — OpenAI-compatible models via Bedrock's OpenAI-compatible endpoint
   (``https://bedrock-runtime.<region>.amazonaws.com/openai/v1``).
 
-Both authenticate with a Bedrock **API key (bearer token)**: constructor ``api_key`` or the
-``AWS_BEARER_TOKEN_BEDROCK`` env var. Region: ``aws_region``, or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
+Both support Bedrock API keys through ``api_key`` or ``AWS_BEARER_TOKEN_BEDROCK``.
+The Claude client also supports explicit AWS session credentials for SigV4 request signing.
+Region: ``aws_region`` or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
 ``model`` is a Bedrock model id / inference-profile id or ARN.
 """
 
@@ -33,10 +34,9 @@ class BedrockAnthropicLLM(AnthropicLLM):
     Sampling params (``temperature``, ``top_p``, ``top_k``) are sent only when explicitly set;
     some Claude 4 models on Bedrock deprecate ``temperature`` and 400 if it is sent.
 
-    **Auth is Bedrock API key (bearer token) only** — via ``api_key`` or the
-    ``AWS_BEARER_TOKEN_BEDROCK`` env var. It does **not** use ``ANTHROPIC_API_KEY``, and it does
-    not support AWS IAM/SigV4 credentials (that path needs the ``anthropic[bedrock]``/boto3
-    extra, which is intentionally not required). Region: ``aws_region``, or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
+    Use a Bedrock API key (``api_key`` or ``AWS_BEARER_TOKEN_BEDROCK``) or pass all three
+    AWS session credential fields explicitly. Session credentials require a region and cannot
+    be mixed with a bearer token. The caller is responsible for obtaining and renewing them.
     """
 
     def __init__(
@@ -47,6 +47,9 @@ class BedrockAnthropicLLM(AnthropicLLM):
         max_tokens: int = 4096,
         *,
         aws_region: str | None = None,
+        aws_access_key: str | None = None,
+        aws_secret_key: str | None = None,
+        aws_session_token: str | None = None,
         top_p: float | None = None,
         top_k: int | None = None,
         max_retries: int | None = None,
@@ -62,15 +65,31 @@ class BedrockAnthropicLLM(AnthropicLLM):
         self.top_p = top_p
         self.top_k = top_k
 
-        # Bearer-only: require the Bedrock API key up front. This keeps auth to the bearer
-        # token (no AWS IAM/SigV4, which would need boto3) and fails fast with a clear message
-        # rather than deferring to a confusing call-time error.
-        bearer = api_key or os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
-        if not bearer:
-            raise ValueError("No Bedrock API key: pass api_key= or set AWS_BEARER_TOKEN_BEDROCK")
         region = aws_region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
-        client_kwargs: dict = {"api_key": bearer}
-        client_kwargs.update(_retry_kwargs(max_retries))
+        client_kwargs = _retry_kwargs(max_retries)
+        session = (aws_access_key, aws_secret_key, aws_session_token)
+        if any(value is not None for value in session):
+            if not all(isinstance(value, str) and value.strip() for value in session):
+                raise ValueError(
+                    "Bedrock AWS session auth requires aws_access_key, aws_secret_key, and aws_session_token"
+                )
+            if api_key or "AWS_BEARER_TOKEN_BEDROCK" in os.environ:
+                raise ValueError("Bedrock AWS session auth cannot be combined with api_key or AWS_BEARER_TOKEN_BEDROCK")
+            if not region or not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", region):
+                raise ValueError("Bedrock AWS session auth requires a valid AWS region")
+            suffix = "amazonaws.com.cn" if region.startswith("cn-") else "amazonaws.com"
+            # Do not use an ambient endpoint override for connector-supplied session credentials.
+            client_kwargs.update(
+                aws_access_key=aws_access_key,
+                aws_secret_key=aws_secret_key,
+                aws_session_token=aws_session_token,
+                base_url=f"https://bedrock-runtime.{region}.{suffix}",
+            )
+        else:
+            bearer = api_key or os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
+            if not bearer:
+                raise ValueError("No Bedrock API key: pass api_key= or set AWS_BEARER_TOKEN_BEDROCK")
+            client_kwargs["api_key"] = bearer
         if region:
             client_kwargs["aws_region"] = region
         self._client = anthropic.AsyncAnthropicBedrock(**client_kwargs)

@@ -532,13 +532,16 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
                 gateway_kwargs[key] = metadata[key]
         return HarnessGatewayOpenAILLM(**gateway_kwargs)
 
-    if provider == "bedrock_anthropic":
+    if provider == "bedrock_anthropic" or (provider == "anthropic" and metadata.get("bedrock")):
         if BedrockAnthropicLLM is None:
             raise ValueError("Bedrock provider requires: pip install 'harness-evals[llm]'")
         return BedrockAnthropicLLM(
             model=model,
             api_key=api_key,
             aws_region=metadata.get("region"),
+            aws_access_key=metadata.get("aws_access_key"),
+            aws_secret_key=metadata.get("aws_secret_key"),
+            aws_session_token=metadata.get("aws_session_token"),
             temperature=temperature,
             **token_kwargs,
         )
@@ -547,17 +550,6 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
         if BedrockOpenAILLM is None:
             raise ValueError("Bedrock provider requires: pip install 'harness-evals[llm]'")
         return BedrockOpenAILLM(
-            model=model,
-            api_key=api_key,
-            aws_region=metadata.get("region"),
-            temperature=temperature,
-            **token_kwargs,
-        )
-
-    if provider == "anthropic" and metadata.get("bedrock"):
-        if BedrockAnthropicLLM is None:
-            raise ValueError("Bedrock provider requires: pip install 'harness-evals[llm]'")
-        return BedrockAnthropicLLM(
             model=model,
             api_key=api_key,
             aws_region=metadata.get("region"),

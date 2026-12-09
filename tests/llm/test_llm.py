@@ -467,6 +467,48 @@ class TestAnthropicLLMParams:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("route", [{"provider": "bedrock_anthropic"}, {"provider": "anthropic", "bedrock": True}])
+async def test_bedrock_anthropic_signs_with_explicit_aws_session(monkeypatch, route):
+    import anthropic
+    import httpx
+
+    from harness_evals.metrics.factory import build_llm_provider
+
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_PROFILE", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://unexpected.example.test")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "ambient-session")
+    real_client = anthropic.AsyncAnthropicBedrock
+
+    def respond(request):
+        assert request.url.host == "bedrock-runtime.us-east-2.amazonaws.com"
+        assert request.url.path == "/model/model-id/invoke"
+        auth = request.headers["Authorization"]
+        assert auth.startswith("AWS4-HMAC-SHA256 Credential=fixture-id/")
+        assert "/us-east-2/bedrock/aws4_request," in auth
+        assert request.headers["X-Amz-Security-Token"] == "fixture-session"
+        return httpx.Response(200, json={"content": [{"type": "text", "text": '{"ok": true}'}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
+        monkeypatch.setattr(
+            anthropic, "AsyncAnthropicBedrock", lambda **kwargs: real_client(http_client=http_client, **kwargs)
+        )
+        llm = build_llm_provider(
+            {
+                "metadata": {
+                    **route,
+                    "model": "model-id",
+                    "region": "us-east-2",
+                    "aws_access_key": "fixture-id",
+                    "aws_secret_key": "fixture-secret",
+                    "aws_session_token": "fixture-session",
+                }
+            }
+        )
+        assert await llm.generate_json("Judge this response", {"type": "object"}) == {"ok": True}
+
+
 class TestBedrockAnthropicLLM:
     """BedrockAnthropicLLM routes to AsyncAnthropicBedrock with bearer auth + region,
     reusing AnthropicLLM's request logic."""
@@ -514,13 +556,43 @@ class TestBedrockAnthropicLLM:
         assert self.client_kwargs.get("api_key") == "bedrock-bearer-token"
         assert self.client_kwargs.get("aws_region") == "us-east-2"
 
-    def test_requires_bearer_key(self):
-        # Bearer-only: no api_key and no AWS_BEARER_TOKEN_BEDROCK must raise, rather than let the
-        # SDK fall through to an AWS IAM/SigV4 path (which needs boto3) and fail confusingly.
+    def test_does_not_use_the_default_aws_credential_chain(self, monkeypatch):
         from harness_evals.llm.bedrock import BedrockAnthropicLLM
 
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient-id")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-secret")
         with pytest.raises(ValueError, match="No Bedrock API key"):
-            BedrockAnthropicLLM(model="m", api_key=None)
+            BedrockAnthropicLLM(model="m")
+
+    def test_legacy_bearer_token_from_environment(self, monkeypatch):
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "ambient-bearer")
+        self._make(api_key=None)
+        assert self.client_kwargs["api_key"] == "ambient-bearer"
+
+    @pytest.mark.parametrize(
+        "overrides,ambient_bearer,error",
+        [
+            ({"aws_session_token": None}, False, "requires aws_access_key"),
+            ({"api_key": "explicit-bearer"}, False, "cannot be combined"),
+            ({}, True, "cannot be combined"),
+            ({"aws_region": None}, False, "requires a valid AWS region"),
+            ({"aws_region": "us-east-2.example.test/path"}, False, "requires a valid AWS region"),
+        ],
+    )
+    def test_aws_session_auth_rejects_invalid_configuration(self, monkeypatch, overrides, ambient_bearer, error):
+        if ambient_bearer:
+            monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "ambient-bearer")
+        options = {
+            "aws_access_key": "fixture-id",
+            "aws_secret_key": "fixture-secret",
+            "aws_session_token": "fixture-session",
+            "aws_region": "us-east-2",
+            "api_key": None,
+            **overrides,
+        }
+        with pytest.raises(ValueError, match=error):
+            self._make(**options)
+        assert not self.client_kwargs
 
     def test_does_not_require_anthropic_api_key(self):
         # A bearer is sufficient; ANTHROPIC_API_KEY is neither needed nor used.

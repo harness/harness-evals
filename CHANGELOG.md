@@ -5,6 +5,13 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Claude on Bedrock can sign requests with explicit AWS session credentials using
+  `harness-evals[llm]`. Existing Bedrock API-key authentication is unchanged.
+
 ## [0.31.0]
 
 ### Added

@@ -131,6 +131,16 @@ judge_llm: {provider: openai, name: gpt-4o, api_key: "${JUDGE_KEY}"}
 
 If no `api_key` is specified, the provider falls back to its default env var (e.g. `OPENAI_API_KEY`).
 
+With `harness-evals[llm]`, Claude on Bedrock also accepts an explicit AWS session. For
+`provider: bedrock_anthropic`, pass `aws_access_key`, `aws_secret_key`, and
+`aws_session_token` as model parameters (use `${VAR}` references, not literal credentials).
+Set `aws_region` or `AWS_REGION`/`AWS_DEFAULT_REGION`. When using `build_llm_provider`,
+pass the credential fields through `metadata` and use `metadata.region` for the region.
+Do not set `api_key` or `AWS_BEARER_TOKEN_BEDROCK` in this mode. The SDK signs requests
+with the supplied session; obtain the credentials before constructing the client and
+rebuild it with fresh credentials before they expire. This is SDK support, not a
+connector or OIDC token exchange.
+
 For OpenAI, Anthropic, their Bedrock variants, and the Harness LLM gateway, set
 `max_retries: 0` on `judge_llm` to disable automatic retries in the underlying SDK client.
 Alternatively, pass `max_retries=0` to those provider constructors, or set

@@ -632,7 +632,7 @@ class SafetyMetric(BaseMetric):
 ## Dependencies
 
 **Core**: `deepdiff>=7.0`, `jsonschema>=4.0`, `jsonpath-ng>=1.6`, `pyyaml>=6.0`
-**LLM**: `openai>=1.40`, `anthropic>=0.60` — optional `[llm]`
+**LLM**: `openai>=1.40`, `anthropic[bedrock]>=0.60` — optional `[llm]`; the upstream Bedrock extra supplies AWS request signing for explicit AWS sessions.
 **OTLP**: `opentelemetry-sdk>=1.20`, `opentelemetry-exporter-otlp-proto-grpc>=1.20`, `opentelemetry-exporter-otlp-proto-http>=1.20` — optional `[otlp]`
 **Similarity**: BLEU is dependency-free and included in the core install; `[similarity]` remains a compatibility no-op
 **Harness**: `httpx>=0.27`, `pyjwt>=2.14.0` — optional `[harness]`

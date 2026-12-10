@@ -356,8 +356,8 @@ def _build_registry() -> dict[str, type[BaseMetric]]:
     }
 
 
-def catalog() -> list[CatalogEntry]:
-    """Return metadata for all built-in and registered plugin metrics.
+def catalog(*, include_plugins: bool = True) -> list[CatalogEntry]:
+    """Return metadata for built-in metrics and, by default, registered plugins.
 
     Each entry includes the metric's kind (string identifier), dimension,
     category, default threshold, and capability requirements (LLM, embedding).
@@ -366,9 +366,10 @@ def catalog() -> list[CatalogEntry]:
     services should call this at startup to sync built-in and plugin metrics.
     """
     registry = _build_registry()
-    from harness_evals.plugins import registered_metrics
+    if include_plugins:
+        from harness_evals.plugins import registered_metrics
 
-    registry.update(registered_metrics())
+        registry.update(registered_metrics())
     entries: list[CatalogEntry] = []
 
     for kind, cls in registry.items():

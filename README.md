@@ -63,6 +63,65 @@ Dimensions are set by the metric author — not user-configured. Any combination
 
 **Baselines** — `JsonBaselineStore` saves score snapshots per run. `compare_to_baseline()` detects regressions, improvements, and unchanged metrics with a configurable tolerance.
 
+### Agent configuration schema
+
+`harness_evals.agent_config` provides YAML loading, protobuf field decoding,
+and local file-reference resolution for `AgentEvaluationConfiguration`. Decoding
+checks field shapes only: it does not validate execution modes, prove scoring
+readiness, or run evaluations. The existing standalone evaluation format is unchanged.
+`resolve_monitor_metrics()` resolves selected metric sets and monitor overrides without
+I/O. `validate_selected_monitor_configuration()` checks selected monitor rules using
+caller-supplied metric sets; it does not validate test mode, metric admission, or
+scoring evidence. These inputs are not admitted or executable metrics.
+Applications must use one generated version of this protobuf schema per process;
+loading a different descriptor with the same name will conflict. Group selectors may
+reference payload attributes; selected values can be persisted in hosted results. Avoid
+selecting prompts, tool contents, or other sensitive values for grouping.
+
+### Capture and inspect local traces
+
+`harness-evals trace capture --output traces.jsonl` starts a local Docker collector
+using the digest-pinned `otel/opentelemetry-collector-contrib:0.163.2` image. Docker
+may need network access to pull it on first use. Send OTLP/HTTP to `http://127.0.0.1:4318` or
+OTLP/gRPC to `127.0.0.1:4317`; use `--http-port` and `--grpc-port` to change
+the ports; occupied or identical ports are rejected. Press Ctrl-C to stop and
+flush (exit status 130). The output must be in an existing directory; existing files
+are preserved. Docker must be running and able to access the file. The file is private
+on POSIX, but may contain sensitive prompt
+and tool data. Capture reports file errors and preserves the file.
+Observed IDs do not imply complete
+traces. Capture does not score or upload traces. To configure your own collector instead, run
+`harness-evals trace capture --print-config --output traces.jsonl`; this prints a
+loopback-only collector configuration without starting Docker or creating the file.
+
+`harness-evals trace list --trace-file traces.jsonl` also works with OTLP JSONL
+from your own collector, or the versioned JSON envelope described below. It lists
+trace IDs, counts and producer-reported completeness without displaying span content.
+JSONL completeness is unknown; incomplete final records and missing parents are
+reported as warnings. Captures can contain sensitive prompt and tool data: keep
+the file private. Listing does not upload traces; judge evaluations send selected
+evidence to the configured provider.
+
+Use `harness-evals trace eval --trace-file traces.jsonl --eval agents/agent.yaml --eval-id ID --mode monitor --source-root . --latest` to score one trace-scope monitor locally. `--source-root` bounds referenced files and defaults to the evaluation file's directory. Omit `--eval-id` only for a single evaluation, and omit `--latest`/`--trace-id` only for a single trace. A trace ID may be a unique prefix. `--span-id ID` restricts evidence to a span and its descendants. `--mode test` selects test metric sets and overrides; it scores the captured trace and does **not** invoke the agent or run the full dataset.
+
+Test mode reads the selected local JSON or JSONL dataset within `--source-root` and uses expected output, context and tool expectations only when its input uniquely matches the observed trace input. Use `--dataset-row-id ID` to select a row explicitly; its input must still match. Missing, ambiguous, invalid or mismatching rows are never silently used. Structured dictionary context is not yet projected into the SDK's list-of-strings context. A passing test preview is a result for this single trace, not a full dataset test.
+
+`trace validate --eval agents/agent.yaml --mode monitor` checks the selected configuration without scoring or calling a provider. Add `--trace-file` and an optional selector to check evidence readiness too. Both commands accept `--format json` for a versioned result and `--explain` for classified spans, evidence presence and source paths. `--compare-modes` also resolves the other mode and reports differences in authored settings, not runtime or hosted parity. With a trace, the output displays the full evaluation case, including mapped input/output, messages, tool calls, matched dataset evidence and metric reasons. `--show-config` also displays labels and effective options. These values may be sensitive.
+
+If the default adapter cannot represent your trace, `--input-attribute KEY` and `--output-attribute KEY` map exact span attributes. Each must occur in exactly one span unless you specify a one-based `--input-span N` or `--output-span N` from `--explain`. Use `--parse-input-json` or `--parse-output-json` to decode a mapped JSON string. You can additionally pass `--trace-mapping PATH` for named-group `input.pattern`, JSON output parsing, `to_entries`, JSONPath context expressions, and dataset matching on input or output. These transforms are optional. The mapping file must be inside `--source-root`; relative paths are interpreted from the current directory. Regex matching and JSONPath evaluation run in time-limited isolated processes. Missing or ambiguous mapped evidence never silently falls back; it makes the preview incomplete. Invalid mapping configuration is an input error. `--explain` reports safe mapping provenance without echoing attribute names or values. A metric entry may specify `outputPath` to project the mapped output independently for that metric; this is a local preview extension and is not part of the shared configuration schema.
+
+Preview uses SDK built-in metrics and supported composites when the required evidence is available. Metrics without reviewed contracts use their SDK-declared inputs. Plugins are not executed; evaluation loads and runs configured local code metrics. Code file paths are relative to the evaluation file and must be within `--source-root`. This is not a sandbox: code can access other files or transmit trace data, so only use trusted code. Validation never loads code metrics. Provider-backed composite children and composites combining code with regex or schema validation are not supported. Monitor selectors, sampling, budgets and scheduling are not simulated. Missing parents, conflicting span observations or explicitly partial captures prevent an otherwise passing preview from passing. Independent metrics may still report diagnostic scores. Hosted parity is not guaranteed.
+
+Judge metrics use the provider and model configured in YAML. Install the `[llm]` extra and configure the provider's credentials in the environment. For the gateway, set `HARNESS_TOKEN` (or `LLM_GATEWAY_API_KEY`) and `LLM_GATEWAY_BASE_URL` (ending in `/v1`), or `HARNESS_BASE_URL`. The gateway URL must use HTTPS, except HTTP on local loopback. Hosted connectors cannot be resolved locally; provide a model in the YAML. A warning is printed before relevant trace data is sent to a provider. There is no remote trace fetching, hosted Group or Span scoring simulation, or fixture replay.
+
+Exit codes: 0 pass or valid/ready, 1 failed score, 2 input or configuration error, 3 incomplete, 4 execution or file-read error. Execution errors take precedence, followed by input errors, failed scores, and incomplete results.
+
+#### Trace envelope v1
+
+A single JSON object contains `format: "harness-evals-trace"`, `version: 1`, `source`, a 32-hex-digit `trace_id`, `completeness` (`full`, `partial` or `unknown`), `reasons`, and a nonempty `spans` array. Partial requires one or more distinct reason codes: `truncated`, `missing_spans` or `capture_incomplete`; full and unknown require an empty list. Completeness is a producer assertion, not inferred from a root span.
+
+Each span contains the same `trace_id`, a 16-hex-digit `span_id`, nullable `parent_span_id`, `span_name`, nullable integer `start_time_unix_nano` and `end_time_unix_nano`, and object-valued `attributes` and `resource_attributes`. Optional fields are `scope_name`, `status_code`, `status_message` and `events`. Timestamps are nanoseconds since the Unix epoch. Unknown fields, duplicate span IDs, cycles and contradictory full assertions are rejected. `--trace-format envelope` requires this format; `--trace-format jsonl` requires OTLP JSONL. Auto-detection cannot reliably distinguish a truncated envelope before its format marker from a truncated JSONL record, so use explicit envelope mode for untrusted incomplete exports. This is an SDK interchange contract; an authorized hosted export is not yet available.
+
 ### Data Flow
 
 ```

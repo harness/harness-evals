@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -19,10 +20,56 @@ _PROVIDER_ENV_VARS = {
 }
 
 
+class _TraceJSONArgumentError(Exception):
+    pass
+
+
+class _TraceJSONParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # Argument errors can include user-supplied values; do not echo them.
+        raise _TraceJSONArgumentError
+
+
+class _TraceCaptureParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # Preserve argparse's exit behavior without exposing supplied values.
+        super().error("Invalid command arguments.")
+
+
+def _trace_ordinal(value: str) -> int:
+    try:
+        ordinal = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("span ordinal must be a positive integer") from None
+    if ordinal < 1:
+        raise argparse.ArgumentTypeError("span ordinal must be a positive integer")
+    return ordinal
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``harness-evals`` console script."""
 
-    parser = argparse.ArgumentParser(prog="harness-evals", description="AI evaluation framework CLI")
+    supplied = argv if argv is not None else sys.argv[1:]
+    trace_args = supplied
+    while trace_args:
+        first_flag = trace_args[0].partition("=")[0]
+        if len(first_flag) < 3 or not "--verbose".startswith(first_flag):
+            break
+        trace_args = trace_args[1:]
+    trace_preview = len(trace_args) >= 2 and trace_args[:2] in (["trace", "eval"], ["trace", "validate"])
+    trace_capture = trace_args[:2] == ["trace", "capture"]
+
+    def requests_json(index: int, arg: str) -> bool:
+        flag, separator, value = arg.partition("=")
+        if not flag.startswith("--") or len(flag) < 3 or not "--format".startswith(flag):
+            return False
+        return value == "json" if separator else index + 1 < len(supplied) and supplied[index + 1] == "json"
+
+    trace_json = trace_preview and any(requests_json(i, arg) for i, arg in enumerate(supplied))
+    parser_class = (
+        _TraceJSONParser if trace_preview else _TraceCaptureParser if trace_capture else argparse.ArgumentParser
+    )
+    parser = parser_class(prog="harness-evals", description="AI evaluation framework CLI")
     parser.add_argument("--verbose", action="store_true", help="Print full tracebacks on errors")
     sub = parser.add_subparsers(dest="command")
 
@@ -80,6 +127,61 @@ def main(argv: list[str] | None = None) -> int:
     import_parser.add_argument("ref", help="Eval config resource ref (e.g. harness://evals/my-eval@2)")
     import_parser.add_argument("-o", "--output", default=None, help="Output file (default: stdout)")
 
+    # --- trace ---
+    trace_parser = sub.add_parser("trace", help="Capture and inspect local traces")
+    trace_commands = trace_parser.add_subparsers(dest="trace_command", required=True)
+    trace_list_parser = trace_commands.add_parser("list", help="List traces in an OTLP JSONL capture")
+    trace_list_parser.add_argument("--trace-file", required=True, help="Path to a trace capture")
+    trace_list_parser.add_argument("--trace-format", choices=("auto", "jsonl", "envelope"), default="auto")
+    trace_eval_parser = trace_commands.add_parser("eval", help="Preview monitor or test metrics on a local trace")
+    trace_validate_parser = trace_commands.add_parser(
+        "validate", help="Validate selected configuration without scoring"
+    )
+    for preview_parser in (trace_eval_parser, trace_validate_parser):
+        preview_parser.add_argument(
+            "--trace-file", required=preview_parser is trace_eval_parser, help="Path to an OTLP JSONL capture"
+        )
+        preview_parser.add_argument("--trace-format", choices=("auto", "jsonl", "envelope"), default="auto")
+        preview_parser.add_argument("--eval", required=True, help="Path to an agent evaluation YAML file")
+        preview_parser.add_argument("--eval-id", default=None, help="Exact evaluation identifier")
+        preview_parser.add_argument("--mode", required=True, choices=("monitor", "test"))
+        preview_parser.add_argument("--dataset-row-id", default=None, help="Select a matching dataset row in test mode")
+        preview_parser.add_argument(
+            "--trace-mapping", default=None, help="Local trace mapping file within the source root"
+        )
+        preview_parser.add_argument("--input-attribute", default=None, help="Exact span attribute for input")
+        preview_parser.add_argument("--output-attribute", default=None, help="Exact span attribute for output")
+        preview_parser.add_argument(
+            "--input-span", type=_trace_ordinal, default=None, help="One-based input span ordinal"
+        )
+        preview_parser.add_argument(
+            "--output-span", type=_trace_ordinal, default=None, help="One-based output span ordinal"
+        )
+        preview_parser.add_argument("--parse-input-json", action="store_true", help="Decode a mapped input JSON string")
+        preview_parser.add_argument(
+            "--parse-output-json", action="store_true", help="Decode a mapped output JSON string"
+        )
+        preview_parser.add_argument("--source-root", default=None, help="Root bounding configuration references")
+        preview_parser.add_argument("--explain", action="store_true", help="Show a payload-free readiness summary")
+        preview_parser.add_argument(
+            "--compare-modes",
+            action="store_true",
+            help="Compare resolved authored test and monitor metrics (not hosted parity)",
+        )
+        preview_parser.add_argument("--show-config", action="store_true", help="Show metric options")
+        preview_parser.add_argument("--format", choices=("text", "json"), default="text")
+        trace_selector = preview_parser.add_mutually_exclusive_group()
+        trace_selector.add_argument("--trace-id", default=None, help="Trace ID or unique prefix")
+        trace_selector.add_argument("--latest", action="store_true", help="Select the latest observed trace")
+        preview_parser.add_argument("--span-id", default=None, help="Evaluate only this span and its descendants")
+    trace_capture_parser = trace_commands.add_parser("capture", help="Capture local OTLP traces using Docker")
+    trace_capture_parser.add_argument("-o", "--output", default=None, help="OTLP JSONL output file")
+    trace_capture_parser.add_argument(
+        "--print-config", action="store_true", help="Print configuration for your own collector without starting Docker"
+    )
+    trace_capture_parser.add_argument("--http-port", type=_trace_port, default=4318, help="OTLP HTTP port")
+    trace_capture_parser.add_argument("--grpc-port", type=_trace_port, default=4317, help="OTLP gRPC port")
+
     # --- list-metrics ---
     sub.add_parser("list-metrics", help="List all available metrics")
 
@@ -106,13 +208,53 @@ def main(argv: list[str] | None = None) -> int:
     recommend_parser.add_argument("--model", default=None, help="Model name override")
     recommend_parser.add_argument("-o", "--output", default=".", help="Output directory for EvalConfig and goldens")
 
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except _TraceJSONArgumentError:
+        from harness_evals.trace_eval import _sdk_version
+
+        print("Error: Invalid command arguments.", file=sys.stderr)
+        if trace_json:
+            print(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "sdk_version": _sdk_version(),
+                        "command": trace_args[1],
+                        "mode": None,
+                        "result": "ERROR",
+                        "metrics": [],
+                        "reasons": [],
+                        "error": {"code": "invalid_arguments", "message": "Invalid command arguments."},
+                        "exit_code": 2,
+                    }
+                )
+            )
+        return 2
 
     if args.command is None:
         parser.print_help()
         return 0
 
     try:
+        if args.command == "trace":
+            if args.trace_command in ("eval", "validate"):
+                from harness_evals.trace_eval import run_trace_eval
+
+                return run_trace_eval(args)
+            if args.trace_command == "capture":
+                try:
+                    from harness_evals.trace_capture import print_capture_config, run_capture
+
+                    if args.print_config:
+                        return print_capture_config(args.output, http_port=args.http_port, grpc_port=args.grpc_port)
+                    if args.output is None:
+                        trace_capture_parser.error("--output is required for capture")
+                    return run_capture(args.output, http_port=args.http_port, grpc_port=args.grpc_port)
+                except Exception:
+                    print("Error: trace capture failed.", file=sys.stderr)
+                    return 2
+            return _cmd_trace_list(args)
         if args.command == "recommend":
             return _cmd_recommend(args)
         if args.command == "run":
@@ -137,6 +279,35 @@ def main(argv: list[str] | None = None) -> int:
             raise
         return 2
 
+    return 0
+
+
+def _trace_port(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("port must be an integer") from None
+
+
+def _cmd_trace_list(args: argparse.Namespace) -> int:
+    from harness_evals.importers.trace_file import TraceFileError, TraceFileReadError, read_trace_file
+
+    try:
+        capture = read_trace_file(args.trace_file, file_format=args.trace_format)
+    except TraceFileReadError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 4
+    except TraceFileError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    for warning in capture.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    if not capture.traces:
+        print("Error: No traces are available.", file=sys.stderr)
+        return 2
+    print("TRACE ID                          SPANS  COMPLETENESS")
+    for trace in capture.traces.values():
+        print(f"{trace.trace_id}  {len(trace.spans):5}  {trace.completeness.value}")
     return 0
 
 

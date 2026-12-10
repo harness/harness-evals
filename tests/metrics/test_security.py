@@ -79,23 +79,24 @@ class TestVulnerabilityCorrectness:
         assert score.value == 0.1
         assert not score.passed
 
-    async def test_missing_score_defaults_zero(self):
-        llm = MockLLM(default={"reasoning": "confused"})
-        metric = VulnerabilityCorrectnessMetric(llm=llm)
+    @pytest.mark.parametrize("metric_class", ALL_METRIC_CLASSES)
+    @pytest.mark.parametrize(
+        ("response", "raw_score", "value"),
+        [
+            ({"reasoning": "confused"}, 0, 0.0),
+            ({"score": "invalid"}, 0, 0.0),
+            ({"score": 15}, 10, 1.0),
+            ({"score": -3}, 0, 0.0),
+            ({"score": 5.9}, 5, 0.5),
+            ({"score": "5.9"}, 0, 0.0),
+        ],
+    )
+    async def test_baseline_score_coercion_for_security_metrics(self, metric_class, response, raw_score, value):
+        metric = metric_class(llm=MockLLM(default=response))
         score = await metric.a_measure(XSS_CASE)
-        assert score.value == 0.0
-
-    async def test_score_clamped_above(self):
-        llm = MockLLM(default={"reasoning": "overenthusiastic", "score": 15})
-        metric = VulnerabilityCorrectnessMetric(llm=llm)
-        score = await metric.a_measure(XSS_CASE)
-        assert score.value == 1.0
-
-    async def test_score_clamped_below(self):
-        llm = MockLLM(default={"reasoning": "negative", "score": -3})
-        metric = VulnerabilityCorrectnessMetric(llm=llm)
-        score = await metric.a_measure(XSS_CASE)
-        assert score.value == 0.0
+        assert score.value == value
+        assert score.metadata == {"raw_score": raw_score, "min_score": 0, "max_score": 10}
+        assert score.reason == response.get("reasoning", "")
 
     def test_sync_measure(self):
         llm = MockLLM(default={"reasoning": "correct", "score": 8})

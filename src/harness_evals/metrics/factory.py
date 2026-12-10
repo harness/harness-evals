@@ -123,6 +123,7 @@ def build_metric(
     entry_config: dict[str, Any] | None = None,
     allow_code_loading: bool = True,
     dimension: str | Dimension | None = None,
+    builtins_only: bool = False,
 ) -> BaseMetric:
     """Build a BaseMetric instance from type and config.
 
@@ -131,6 +132,9 @@ def build_metric(
     allow_code_loading:
         When ``False`` (server-side/online), refuse to load arbitrary code
         metrics. Only CLI/SDK callers should set this to ``True``.
+    builtins_only:
+        Resolve shipped metrics without discovering or loading plugins, including
+        for composite children. Does not itself disable explicit code loading.
     dimension:
         Optional override applied after construction (e.g. a caller-configured
         dimension stored alongside the metric config). Every concrete metric
@@ -142,7 +146,7 @@ def build_metric(
 
     Raises ValueError if type is unknown or config is invalid.
     """
-    effective_config = normalize_metric_config(metric_type, config, entry_config)
+    effective_config = normalize_metric_config(metric_type, config, entry_config, builtins_only=builtins_only)
     metadata = effective_config.get("metadata")
     if isinstance(metadata, dict) and metadata.get("max_retries") is not None:
         _retry_kwargs(metadata["max_retries"])
@@ -150,21 +154,28 @@ def build_metric(
             raise ValueError(f"max_retries cannot configure metric type {metric_type!r}")
 
     if metric_type in ("llm", "ai_judge"):
-        metric = _build_llm_metric(effective_config, score_name, threshold)
+        metric = _build_llm_metric(effective_config, score_name, threshold, builtins_only=builtins_only)
     elif metric_type == "embedding":
-        metric = _build_embedding_metric(effective_config, score_name, threshold)
+        metric = _build_embedding_metric(effective_config, score_name, threshold, builtins_only=builtins_only)
     elif metric_type == "heuristic":
-        metric = _build_heuristic_metric(effective_config, score_name, threshold)
+        metric = _build_heuristic_metric(effective_config, score_name, threshold, builtins_only=builtins_only)
     elif metric_type == "code":
         metric = _build_code_metric(
             effective_config, score_name, threshold, suite_path, allow_code_loading=allow_code_loading
         )
     elif metric_type == "composite":
         metric = _build_composite_metric(
-            effective_config, score_name, threshold, suite_path, allow_code_loading=allow_code_loading
+            effective_config,
+            score_name,
+            threshold,
+            suite_path,
+            allow_code_loading=allow_code_loading,
+            builtins_only=builtins_only,
         )
     elif metric_type == "decision":
-        metric = _build_decision_metric(effective_config, score_name, threshold, allow_code_loading=allow_code_loading)
+        metric = _build_decision_metric(
+            effective_config, score_name, threshold, allow_code_loading=allow_code_loading, builtins_only=builtins_only
+        )
     else:
         raise ValueError(f"Unknown metric type: {metric_type!r}")
 
@@ -211,6 +222,7 @@ def normalize_metric_config(
     entry_config: dict[str, Any] | None = None,
     *,
     kind: str | None = None,
+    builtins_only: bool = False,
 ) -> dict[str, Any]:
     """Merge metric config and translate compatible legacy heuristic options.
 
@@ -263,7 +275,9 @@ def normalize_metric_config(
                     option_name,
                 )
 
-    options_schema = heuristic_options_schema(kind)
+    options_schema = (
+        heuristic_options_schema(kind, builtins_only=True) if builtins_only else heuristic_options_schema(kind)
+    )
     if options_schema is not None:
         unsupported_options = sorted(set(normalized_options) - set(options_schema["properties"]))
         if unsupported_options:
@@ -277,7 +291,9 @@ def normalize_metric_config(
 
 
 @functools.cache
-def _catalog_registry() -> tuple[
+def _catalog_registry(
+    builtins_only: bool = False,
+) -> tuple[
     dict[str, type[BaseMetric]],
     dict[str, type[BaseMetric]],
     dict[str, type[BaseMetric]],
@@ -289,7 +305,7 @@ def _catalog_registry() -> tuple[
     embedding: dict[str, type[BaseMetric]] = {}
     decision: dict[str, type[BaseMetric]] = {}
 
-    for entry in catalog():
+    for entry in catalog(include_plugins=False) if builtins_only else catalog():
         if entry.kind == "composite":
             continue
         if entry.requires_provider:
@@ -304,13 +320,14 @@ def _catalog_registry() -> tuple[
     return heuristic, llm, embedding, decision
 
 
-def _heuristic_registry() -> dict[str, type[BaseMetric]]:
-    return _catalog_registry()[0]
+def _heuristic_registry(*, builtins_only: bool = False) -> dict[str, type[BaseMetric]]:
+    return _catalog_registry(True)[0] if builtins_only else _catalog_registry()[0]
 
 
-def heuristic_options_schema(kind: str) -> dict[str, Any] | None:
-    """Return JSON Schema properties for a built-in heuristic metric's options."""
-    metric_class = _heuristic_registry().get(kind)
+def heuristic_options_schema(kind: str, *, builtins_only: bool = False) -> dict[str, Any] | None:
+    """Return JSON Schema properties for a heuristic metric's options."""
+    registry = _heuristic_registry(builtins_only=True) if builtins_only else _heuristic_registry()
+    metric_class = registry.get(kind)
     if metric_class is None:
         return None
 
@@ -411,16 +428,16 @@ def _json_schema_from_annotation(annotation: Any) -> dict[str, Any]:
     return {}
 
 
-def _llm_metric_registry() -> dict[str, type[BaseMetric]]:
-    return _catalog_registry()[1]
+def _llm_metric_registry(*, builtins_only: bool = False) -> dict[str, type[BaseMetric]]:
+    return _catalog_registry(True)[1] if builtins_only else _catalog_registry()[1]
 
 
-def _embedding_registry() -> dict[str, type[BaseMetric]]:
-    return _catalog_registry()[2]
+def _embedding_registry(*, builtins_only: bool = False) -> dict[str, type[BaseMetric]]:
+    return _catalog_registry(True)[2] if builtins_only else _catalog_registry()[2]
 
 
-def _decision_registry() -> dict[str, type[BaseMetric]]:
-    return _catalog_registry()[3]
+def _decision_registry(*, builtins_only: bool = False) -> dict[str, type[BaseMetric]]:
+    return _catalog_registry(True)[3] if builtins_only else _catalog_registry()[3]
 
 
 def _validate_constructor_options(
@@ -729,13 +746,15 @@ def _build_llm_metric(
     config: dict[str, Any],
     score_name: str | None,
     threshold: float,
+    *,
+    builtins_only: bool = False,
 ) -> BaseMetric:
     if OpenAILLM is None and AnthropicLLM is None:
         raise ValueError("LLM metric requires the 'llm' optional dependency.")
 
     llm = build_llm_provider(config)
     kind = config.get("kind")
-    registry = _llm_metric_registry()
+    registry = _llm_metric_registry(builtins_only=True) if builtins_only else _llm_metric_registry()
     metric_class = registry.get(kind) if kind else None
     options = config.get("options") or {}
 
@@ -801,12 +820,14 @@ def _build_embedding_metric(
     config: dict[str, Any],
     score_name: str | None,
     threshold: float,
+    *,
+    builtins_only: bool = False,
 ) -> BaseMetric:
     kind = config.get("kind")
     if not kind:
         raise ValueError("Embedding metric config must have 'kind' field")
 
-    registry = _embedding_registry()
+    registry = _embedding_registry(builtins_only=True) if builtins_only else _embedding_registry()
     if kind not in registry:
         raise ValueError(f"Unknown embedding kind: {kind!r}. Available: {sorted(registry.keys())}")
 
@@ -828,12 +849,13 @@ def _build_decision_metric(
     threshold: float,
     *,
     allow_code_loading: bool = True,
+    builtins_only: bool = False,
 ) -> BaseMetric:
     kind = config.get("kind")
     if not kind:
         raise ValueError("Decision metric config must have 'kind' field")
 
-    registry = _decision_registry()
+    registry = _decision_registry(builtins_only=True) if builtins_only else _decision_registry()
     if kind not in registry:
         raise ValueError(f"Unknown decision kind: {kind!r}. Available: {sorted(registry.keys())}")
 
@@ -878,12 +900,14 @@ def _build_heuristic_metric(
     config: dict[str, Any],
     score_name: str | None,
     threshold: float,
+    *,
+    builtins_only: bool = False,
 ) -> BaseMetric:
     kind = config.get("kind")
     if not kind:
         raise ValueError("Heuristic metric config must have 'kind' field")
 
-    registry = _heuristic_registry()
+    registry = _heuristic_registry(builtins_only=True) if builtins_only else _heuristic_registry()
     if kind not in registry:
         raise ValueError(f"Unknown heuristic kind: {kind!r}. Available: {sorted(registry.keys())}")
     metric_class = registry[kind]
@@ -967,6 +991,7 @@ def _build_composite_metric(
     suite_path: Path | None,
     *,
     allow_code_loading: bool = True,
+    builtins_only: bool = False,
 ) -> BaseMetric:
     sub_configs = config.get("metrics", [])
     aggregation = config.get("aggregation", "average")
@@ -996,7 +1021,12 @@ def _build_composite_metric(
             raise ValueError(f"composite max_retries cannot configure metric type {sub_type!r}")
         if sub_type:
             sub_metric = build_metric(
-                sub_type, sub_config, score_name=ref, suite_path=suite_path, allow_code_loading=allow_code_loading
+                sub_type,
+                sub_config,
+                score_name=ref,
+                suite_path=suite_path,
+                allow_code_loading=allow_code_loading,
+                builtins_only=builtins_only,
             )
         else:
             raise ValueError(f"Composite sub-metric '{ref}' must have 'type' field")

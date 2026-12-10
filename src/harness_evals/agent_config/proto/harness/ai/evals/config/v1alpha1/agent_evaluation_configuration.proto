@@ -1,0 +1,253 @@
+syntax = "proto3";
+
+package harness.ai.evals.config.v1alpha1;
+
+import "google/protobuf/struct.proto";
+
+message AgentEvaluationConfiguration {
+  string api_version = 1 [json_name = "apiVersion"];
+  string kind = 2;
+  Agent agent = 3;
+  repeated Evaluation evals = 4;
+  repeated Suite suites = 5;
+}
+
+message Agent {
+  string identifier = 1;
+  string name = 2;
+  optional string description = 3;
+  AgentRequest request = 4;
+  AgentResponse response = 5;
+  optional uint32 timeout_ms = 6 [json_name = "timeoutMs"];
+  optional string default_environment = 7 [json_name = "defaultEnvironment"];
+  map<string, AgentEnvironment> environments = 8;
+  // Presence enables multi-turn handling.
+  optional AgentConversation conversation = 9;
+}
+
+message AgentRequest {
+  string method = 1;
+  google.protobuf.Struct body = 2;
+  map<string, ValueSource> headers = 3;
+}
+
+message AgentResponse {
+  string path = 1;
+  optional string tool_calls_path = 2 [json_name = "toolCallsPath"];
+  optional string cost_path = 3 [json_name = "costPath"];
+  optional string token_count_path = 4 [json_name = "tokenCountPath"];
+}
+
+
+message AgentConversation {
+  optional google.protobuf.Struct continue_body_template = 1 [json_name = "continueBodyTemplate"];
+  optional google.protobuf.Struct human_input_body_template = 2 [json_name = "humanInputBodyTemplate"];
+  repeated string human_input_events = 3 [json_name = "humanInputEvents"];
+  repeated string completion_events = 4 [json_name = "completionEvents"];
+  optional string session_metadata_event = 5 [json_name = "sessionMetadataEvent"];
+  map<string, string> session_fields = 6 [json_name = "sessionFields"];
+  optional string correlation_id_field = 7 [json_name = "correlationIdField"];
+  optional string output_event = 8 [json_name = "outputEvent"];
+}
+
+message AgentEnvironment {
+  ValueSource url = 1;
+  map<string, ValueSource> headers = 2;
+}
+
+message ValueSource {
+  oneof source {
+    string value = 1;
+    string secret_ref = 2 [json_name = "secretRef"];
+    string env_ref = 3 [json_name = "envRef"];
+  }
+}
+
+message Evaluation {
+  string identifier = 1;
+  string name = 2;
+  optional string description = 3;
+  repeated string tags = 4;
+
+  reserved 5;
+  reserved "metrics";
+
+  repeated string metric_sets = 6 [json_name = "metricSets"];
+
+  map<string, MetricSettings> metric_settings = 7 [json_name = "metricSettings"];
+  map<string, LlmSettings> llm_settings = 8 [json_name = "llmSettings"];
+
+  optional TestEvaluation test = 9;
+  optional OnlineEvaluation monitor = 10;
+  optional ExecutionSettings execution = 11 [deprecated = true];
+}
+
+message MetricSettings {
+  optional double test_override_threshold = 1 [json_name = "testOverrideThreshold"];
+  optional double monitor_override_threshold = 2 [json_name = "monitorOverrideThreshold"];
+}
+
+message LlmSettings {
+  optional LlmConfig test_override_llm_config = 1 [json_name = "testOverrideLlmConfig"];
+  optional LlmConfig monitor_override_llm_config = 2 [json_name = "monitorOverrideLlmConfig"];
+}
+
+message TestEvaluation {
+  Dataset dataset = 1;
+  optional uint32 concurrency = 2;
+  optional uint32 timeout_per_item_ms = 3 [json_name = "timeoutPerItemMs"];
+  optional double cost_limit_usd = 4 [json_name = "costLimitUsd"];
+  // A nonempty list replaces the evaluation-level list for testing.
+  repeated string metric_sets = 5 [json_name = "metricSets"];
+}
+
+
+message Dataset {
+  string items_path = 1 [json_name = "itemsPath"];
+  optional ConversationMode conversation_mode = 2 [json_name = "conversationMode"];
+  optional LlmConfig simulator_llm_config = 3 [json_name = "simulatorLlmConfig"];
+}
+
+enum ConversationMode {
+  CONVERSATION_MODE_UNSPECIFIED = 0;
+  CONVERSATION_MODE_REPLAY = 1;
+  CONVERSATION_MODE_SCRIPTED = 2;
+  CONVERSATION_MODE_SIMULATE = 3;
+}
+
+
+message LlmConfig {
+  string connector_ref = 1 [json_name = "connectorRef"];
+  optional string model = 2;
+}
+
+message OnlineEvaluation {
+  MonitorScope scope = 1;
+  // Explicit zero selects no traces; absence is distinct.
+  optional double sampling_percentage = 2 [json_name = "samplingPercentage"];
+  repeated SelectorFilter selector_filters = 3 [json_name = "selectorFilters"];
+  optional bool enabled = 4;
+  MonitorSelector selector = 5;
+  MonitorBudget budget = 6;
+  GroupMonitorSettings group = 7;
+  // A nonempty list replaces the evaluation-level list for monitoring.
+  repeated string metric_sets = 8 [json_name = "metricSets"];
+}
+
+enum MonitorScope {
+  MONITOR_SCOPE_UNSPECIFIED = 0;
+  MONITOR_SCOPE_TRACE = 1;
+  MONITOR_SCOPE_GROUP = 2;
+}
+
+message MonitorSelector {
+  repeated SelectorFilter fields = 1;
+  repeated AttributeFilter attributes = 2;
+}
+
+message AttributeFilter {
+  string key = 1;
+  FilterOperator op = 2;
+  // Presence is required by monitor validation; an empty string is valid.
+  optional string value = 3;
+}
+
+message MonitorBudget {
+  string amount_usd = 1 [json_name = "amountUsd"];
+}
+
+message GroupMonitorSettings {
+  GroupBy by = 1;
+  optional uint32 min_traces = 2 [json_name = "minTraces"];
+  optional uint32 max_traces = 3 [json_name = "maxTraces"];
+  optional uint32 idle_timeout_seconds = 4 [json_name = "idleTimeoutSeconds"];
+  optional bool rescore_on_new_activity = 5 [json_name = "rescoreOnNewActivity"];
+}
+
+message GroupBy {
+  oneof key {
+    string field = 1;
+    string attribute_key = 2 [json_name = "attributeKey"];
+  }
+}
+
+message SelectorFilter {
+  string field = 1;
+  FilterOperator op = 2;
+  string value = 3;
+}
+
+enum FilterOperator {
+  FILTER_OPERATOR_UNSPECIFIED = 0;
+  FILTER_OPERATOR_EQ = 1;
+  FILTER_OPERATOR_NE = 2;
+}
+
+message ExecutionSettings {
+  optional uint32 concurrency = 1;
+  optional uint32 timeout_per_item_ms = 2 [json_name = "timeoutPerItemMs"];
+  optional double cost_limit_usd = 3 [json_name = "costLimitUsd"];
+}
+
+
+message AcceptancePolicy {
+  string strategy = 1;
+  optional double threshold = 2;
+  optional bool blocking = 3;
+  map<string, double> weights = 4;
+}
+
+
+message Suite {
+  string identifier = 1;
+  string name = 2;
+  optional string description = 3;
+  optional string purpose = 4;
+  repeated string evals = 5;
+  AcceptancePolicy acceptance = 6;
+}
+
+
+message Metric {
+  string name = 1;
+  optional string description = 2;
+  MetricType type = 3;
+  string identifier = 4 [json_name = "identifier"];
+
+  google.protobuf.Struct config = 5;
+  optional double threshold = 6;
+  optional double weight = 7;
+  optional LlmConfig llm_config = 8 [json_name = "llmConfig"];
+
+  repeated string tags = 9;
+}
+
+enum MetricType {
+  METRIC_TYPE_UNSPECIFIED = 0;
+  METRIC_TYPE_HEURISTIC = 1;
+  METRIC_TYPE_LLM = 2;
+  METRIC_TYPE_CODE = 3;
+  METRIC_TYPE_COMPOSITE = 4;
+}
+
+
+message MetricSet {
+  string identifier = 1;
+  string name = 2;
+  optional string description = 3;
+  repeated Metric metrics = 4;
+}
+
+
+message DatasetItem {
+  string id = 1;
+  google.protobuf.Struct input = 2;
+  optional google.protobuf.Struct expected = 3;
+  optional google.protobuf.Struct context = 4;
+  repeated string tags = 5;
+  optional google.protobuf.Struct metadata = 6;
+  repeated string expected_tools = 7 [json_name = "expectedTools"];
+  repeated google.protobuf.Struct expected_tool_calls = 8 [json_name = "expectedToolCalls"];
+  optional string comments = 9;
+  optional uint32 sort_order = 10 [json_name = "sortOrder"];
+}

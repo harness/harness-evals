@@ -47,6 +47,10 @@ jobs:
       - name: Install all extras and dev dependencies
         run: poetry install --all-extras --with dev
 
+      - name: Check agent configuration protobuf
+        if: matrix.python-version == '3.11'
+        run: poetry run python scripts/check_agent_config_proto.py
+
       - name: Lint
         run: |
           poetry run ruff check src/ tests/

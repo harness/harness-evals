@@ -385,11 +385,51 @@ def test_my_metric_failure():
 
 6. **Run tests** — `pytest tests/ -v`
 
+## Agent Configuration Schema
+
+- `agent_config/proto/` is the source for the packaged protobuf bindings. After
+  changing the schema, regenerate with `poetry run python scripts/check_agent_config_proto.py --write`
+  on Python 3.11–3.14. CI checks generated-code drift on Python 3.11. Coordinate
+  semantic descriptor pin changes with the backend and run its cross-repository
+  parity gate before adopting a new schema or resolver there.
+- `agent_config` decodes field shapes only. Do not treat decoding as mode validation,
+  admission, or evidence readiness. Monitor diagnostics may expose only descriptor-verified
+  field paths and static reasons, never authored keys or values. Group attribute keys are
+  not restricted by name. Reject compact credential aliases recursively, but allow references and non-credential
+  token options; keep this policy aligned with the backend. Keep file resolution separate
+  from decoding and reject source-root and symlink
+  escapes. A process must not load a different generated descriptor for the same protobuf
+  message; consumers must cut over imports atomically.
+
 ## Trace Adapter Contracts
 
+- `trace capture` is local-only: reserve a private new output, mount only that file
+  and a temporary config, and use the digest-pinned Docker collector. Bind OTLP
+  ports to loopback, preserve captures on errors, and keep Docker diagnostics and
+  payloads private. Report reader errors; observed IDs are not completeness.
+- `trace eval` is a local test/monitor preview, not hosted parity. Bound references
+  to the source root, isolate selected mode dependencies, and check actual evidence
+  before scoring. Evaluation can execute configured local code; validation never
+  loads code, scores, or calls providers. Do not load plugin entry points in the
+  preview. Use each metric's existing judge response handling. Trace output
+  includes the evaluation case, tool calls and metric reasons; warn about sensitive data.
+  Config disclosure requires explicit opt-in and a warning. Preserve threshold
+  precedence, missing versus empty evidence, truncation and independent outcomes.
+- `importers/trace_file.py` reads local OTLP JSONL and versioned trace
+  envelopes. List output displays IDs, counts and producer-asserted completeness.
+  Skip blank lines and derive trace timing
+  from selected deduplicated spans. JSONL completeness stays unknown; partial traces
+  cannot produce an overall pass. Do not expose span payloads in trace list output or infer
+  a complete trace from its root.
+- Dataset evidence must agree with the observed selected trace input or output and be uniquely selected;
+  do not use missing or ambiguous rows or silently fall back from explicit mappings.
+  Dataset matching and mapped values are local and can contain sensitive data. Mapping
+  files are root-bounded; regex execution must remain isolated, bounded and cancellable.
 - Shared flat-span adaptation lives in `adapters/trace.py`; importer hydration
   in `importers/otel.py` is a separate path. Do not assume changing one changes
-  the other.
+  the other. Public Trace/Span adaptation and local preview use the same legacy
+  float-based start timestamp order, including stable ties. The opt-in evidence-presence result distinguishes missing
+  from empty projected text without changing legacy cases or warnings.
 - Resolve configured metrics before requesting selective adaptation. Both
   required and optional `eval_inputs` are projected; `metrics=None` requests all
   fields, while an empty iterable requests none.
@@ -460,6 +500,10 @@ def test_my_metric_failure():
 
 ## Configured Metric Admission Contracts
 
+- `agent_config.resolve_monitor_metrics` resolves authored monitor inputs only;
+  it does not normalize executable metrics, authorize configurations, reject
+  credentials, or validate evidence. Keep its metric precedence aligned with the
+  hosted compiler without importing service code; submission policy belongs to the service.
 - Keep discovery, projection, admission, and scoring distinct. `CatalogEntry`
   describes possibilities; `ConfiguredMetricContract` describes selected options.
   Backend services should own enforcement and expose SDK decisions to clients;

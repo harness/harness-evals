@@ -30,9 +30,10 @@ import enum
 import json
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
 from harness_evals.core.eval_case import EvalCase
@@ -239,11 +240,15 @@ def _langfuse_messages(value: Any) -> list[dict[str, Any]]:
     return [parsed] if isinstance(parsed.get("role"), str) else []
 
 
-def _messages_from_attrs(attrs: dict[str, Any], keys: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Read canonical messages first, then a Langfuse message value."""
+def _messages_from_attrs(
+    attrs: dict[str, Any], keys: tuple[str, ...], *, source: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Read the first nonempty canonical message collection."""
     for key in keys:
         messages = _parse_messages(attrs.get(key))
         if messages:
+            if source is not None:
+                source.append(f"attributes.{key}")
             return messages
     return []
 
@@ -269,18 +274,29 @@ def _has_matching_message_tool_call(messages: list[Message], target: ToolCall) -
     return False
 
 
-def _extract_output_from_span(span: dict[str, Any]) -> tuple[str | None, list[ToolCall]]:
-    """Extract assistant output text and tool calls from an LLM span's output messages."""
+def _extract_output_from_span(
+    span: dict[str, Any], *, preserve_empty: bool = False, source: list[str] | None = None
+) -> tuple[str | None, list[ToolCall]]:
+    """Extract assistant output text and tool calls from a span's output messages.
+
+    With ``preserve_empty``, return an observed empty text as ``""`` instead
+    of ``None`` when no nonempty text was selected.
+    """
     attrs = _attrs(span)
-    output_messages = _messages_from_attrs(attrs, ("gen_ai.output.messages", "gen_ai.output_messages"))
+    output_messages = _messages_from_attrs(attrs, ("gen_ai.output.messages", "gen_ai.output_messages"), source=source)
     if not output_messages:
         langfuse_output = _parse_json(attrs.get("langfuse.observation.output"))
-        if isinstance(langfuse_output, str) and langfuse_output:
+        if isinstance(langfuse_output, str) and (langfuse_output or preserve_empty):
+            if source is not None:
+                source.append("attributes.langfuse.observation.output")
             return langfuse_output, []
         output_messages = _langfuse_messages(langfuse_output)
+        if output_messages and source is not None:
+            source.append("attributes.langfuse.observation.output")
 
     text_parts: list[str] = []
     tool_calls: list[ToolCall] = []
+    observed_empty = False
 
     for msg in output_messages:
         role = msg.get("role", "")
@@ -288,34 +304,69 @@ def _extract_output_from_span(span: dict[str, Any]) -> tuple[str | None, list[To
             text = _message_text(msg)
             if text:
                 text_parts.append(text)
+            elif preserve_empty and text == "":
+                observed_empty = True
             tcs = _extract_tool_calls_from_parts(_message_blocks(msg))
             tool_calls.extend(tcs)
 
-    content = "\n".join(text_parts) if text_parts else None
+    content = "\n".join(text_parts) if text_parts else "" if preserve_empty and observed_empty else None
     return content, tool_calls
 
 
-def _extract_input_from_span(span: dict[str, Any]) -> str | None:
-    """Extract the user's input from an LLM span's input messages."""
+def _extract_input_from_span(
+    span: dict[str, Any], *, preserve_empty: bool = False, source: list[str] | None = None
+) -> str | None:
+    """Extract the user's input, optionally distinguishing observed empty text."""
     attrs = _attrs(span)
-    input_messages = _messages_from_attrs(attrs, ("gen_ai.input.messages", "gen_ai.input_messages"))
+    message_source: list[str] = []
+    input_messages = _messages_from_attrs(
+        attrs, ("gen_ai.input.messages", "gen_ai.input_messages"), source=message_source
+    )
     if not input_messages:
         input_messages = _langfuse_messages(attrs.get("langfuse.observation.input"))
+        if input_messages:
+            message_source.append("attributes.langfuse.observation.input")
 
+    observed_empty = False
+    empty_source: str | None = None
     for msg in reversed(input_messages):
         role = msg.get("role", "")
         if role == "user":
             text = _message_text(msg)
             if text:
+                if source is not None:
+                    source.extend(message_source)
                 return text
+            if preserve_empty and text == "":
+                observed_empty = True
+                empty_source = message_source[0]
     for key in ("langfuse.trace.input", "langfuse.observation.input"):
         value = _parse_json(attrs.get(key))
         if isinstance(value, dict):
             text = value.get("user_message") or value.get("prompt") or value.get("query")
             if isinstance(text, str) and text:
+                if source is not None:
+                    source.append(f"attributes.{key}")
                 return text
-        if isinstance(value, str) and value:
-            return value
+            if (
+                preserve_empty
+                and (text is None or text == "")
+                and any(value.get(name) == "" for name in ("user_message", "prompt", "query"))
+            ):
+                observed_empty = True
+                empty_source = f"attributes.{key}"
+        if isinstance(value, str):
+            if value:
+                if source is not None:
+                    source.append(f"attributes.{key}")
+                return value
+            if preserve_empty:
+                observed_empty = True
+                empty_source = f"attributes.{key}"
+    if preserve_empty and observed_empty:
+        if source is not None and empty_source is not None:
+            source.append(empty_source)
+        return ""
     return None
 
 
@@ -457,7 +508,84 @@ def _span_start_seconds(span: dict[str, Any]) -> float | None:
 
 
 def _sort_key(span: dict[str, Any]) -> float:
+    """Keep public adaptation's stable, float-based timestamp ordering."""
     return _span_start_seconds(span) or 0.0
+
+
+def _preview_sort_key(span: dict[str, Any]) -> Fraction:
+    # Preserve exact OTLP times. Legacy float precision is ambiguous, so use
+    # its shortest round-trip decimal to keep apparent mixed-source ties stable.
+    nanos = span.get("start_time_unix_nano")
+    if type(nanos) is int and 0 <= nanos < 2**64:
+        return Fraction(nanos, 1_000_000_000)
+    return Fraction(str(_span_start_seconds(span) or 0.0))
+
+
+def _preview_output(spans: list[dict[str, Any]], *, _details: dict[str, Any] | None = None) -> str | None:
+    """Select the adapter's last nonempty LLM output, preserving observed emptiness."""
+    sorted_spans = sorted(
+        ((ordinal, normalize_span(span)) for ordinal, span in enumerate(spans, 1)),
+        key=lambda item: _sort_key(item[1]),
+    )
+    by_id: dict[str, dict[str, Any]] = {}
+    candidates: list[tuple[dict[str, Any], SpanType, str, int]] = []
+    for ordinal, span in sorted_spans:
+        span_id = span.get("span_id")
+        if isinstance(span_id, str) and span_id:
+            if span_id in by_id:
+                if _details is not None:
+                    _details["failure"] = "duplicate_span_id"
+                return None
+            by_id[span_id] = span
+        span_type = classify_span(span)
+        if span_type != SpanType.LLM_TURN:
+            continue
+        source: list[str] = []
+        try:
+            output, _ = _extract_output_from_span(
+                span, preserve_empty=True, source=source if _details is not None else None
+            )
+        except AttributeError:
+            if _details is not None:
+                _details["failure"] = "unreadable_output"
+            return None
+        if output is not None:
+            candidates.append((span, span_type, output, ordinal))
+            if _details is not None:
+                _details["candidates"][ordinal] = {
+                    "state": "empty" if output == "" else "present",
+                    "source_path": source[0],
+                }
+        elif _details is not None:
+            _details["missing"].add(ordinal)
+
+    checked: set[str] = set()
+    for span_id in by_id:
+        path: set[str] = set()
+        current: Any = span_id
+        while isinstance(current, str) and current in by_id and current not in checked:
+            if current in path:
+                if _details is not None:
+                    _details["failure"] = "cycle"
+                return None
+            path.add(current)
+            current = by_id[current].get("parent_span_id")
+        checked.update(path)
+
+    selected: str | None = None
+    selected_ordinal: int | None = None
+    for _, _, output, ordinal in candidates:
+        if output == "" and selected:
+            if _details is not None:
+                _details["candidates"][ordinal]["selection"] = "empty"
+            continue
+        if _details is not None:
+            if selected_ordinal is not None:
+                _details["candidates"][selected_ordinal]["selection"] = "superseded"
+            _details["candidates"][ordinal]["selection"] = "selected"
+        selected = output
+        selected_ordinal = ordinal
+    return selected
 
 
 def _decode_telemetry_value(value: Any) -> Any:
@@ -579,6 +707,19 @@ def _aggregate_tool_calls(
     return tool_calls
 
 
+@dataclass(frozen=True)
+class TraceEvidencePresence:
+    """Presence of projected input/output text; ``None`` means not projected.
+
+    ``True`` includes an explicitly observed empty string. Output presence can
+    reflect agent or LLM evidence other than the legacy-selected case output;
+    it must not be used to identify that output. No source content is included.
+    """
+
+    input: bool | None
+    output: bool | None
+
+
 def spans_to_eval_case(
     spans: list[dict[str, Any]],
     *,
@@ -606,14 +747,210 @@ def spans_to_eval_case(
     if not spans:
         return EvalCase(input="", output=""), ["No spans found in trace"]
 
+    case, warnings, _ = _adapt_spans(
+        spans, aggregate_tool_call_attribute_keys=aggregate_tool_call_attribute_keys, metrics=metrics
+    )
+    return case, warnings
+
+
+def spans_to_eval_case_with_evidence_presence(
+    spans: list[dict[str, Any]],
+    *,
+    aggregate_tool_call_attribute_keys: tuple[str, ...] = (),
+    metrics: Iterable[BaseMetric] | None = None,
+) -> tuple[EvalCase, list[str], TraceEvidencePresence]:
+    """Adapt spans and report actual input/output text presence without exposing content.
+
+    Empty text counts as observed, but does not change the legacy case or its
+    warnings. Presence does not identify which output the legacy adapter selected.
+    Unprojected fields have unknown presence and are not read just to populate
+    this metadata. Inputs that the legacy adapter cannot parse retain its failure
+    behavior rather than producing a fabricated case.
+    """
+    return _adapt_spans(
+        spans,
+        aggregate_tool_call_attribute_keys=aggregate_tool_call_attribute_keys,
+        metrics=metrics,
+        observe_presence=True,
+    )
+
+
+def _spans_to_preview_eval_case(
+    spans: list[dict[str, Any]],
+    *,
+    metrics: Iterable[BaseMetric] | None = None,
+    _input_observer: Callable[[int, str | None, str | None], None] | None = None,
+) -> tuple[EvalCase, list[str], TraceEvidencePresence]:
+    """Adapt preview evidence using the same ordering and tool aggregates as scoring."""
+    return _adapt_spans(
+        spans,
+        aggregate_tool_call_attribute_keys=("agent.tool_calls",),
+        metrics=metrics,
+        observe_presence=True,
+        input_observer=_input_observer,
+    )
+
+
+def explain_preview_trace_adaptation(spans: list[dict[str, Any]], *, has_missing_parents: bool) -> dict[str, Any]:
+    """Explain the local preview's full projection without returning captured values.
+
+    Ordinals are one-based positions in the supplied list; ``order`` is the
+    one-based adapter order, with stable ties. Attribute paths
+    identify only known adapter keys, not individual message parts. Input
+    presence follows the adapter, including its empty-then-missing placeholder
+    behavior. Output uses the separate preview selector. The caller must pass
+    the trace reader's missing-parent flag; it cannot be inferred here. An
+    invalid flag fails closed. ``status`` reports whether the explanation was
+    produced, while ``output.state`` can separately be ``unavailable``.
+
+    Input ``observed_count`` counts successful extraction attempts before input
+    selection stops, not all input-bearing spans. Output ``observed_count``
+    includes superseded candidates, or is unknown on failure.
+    Message and tool-call counts describe the projected case, not capture
+    completeness. Telemetry has presence only, without source attribution.
+
+    This describes local adaptation, not capture completeness, metric readiness,
+    or hosted parity. Counts and presence can themselves reveal information. No
+    captured values, identifiers, authored data, warnings, or exceptions are
+    returned. Malformed adaptation fails closed with a static reason.
+    """
+    if type(has_missing_parents) is not bool:
+        return {"schema_version": 1, "status": "unavailable", "reason": "invalid_missing_parent_status"}
+
+    observations: list[tuple[int, str, str | None]] = []
+
+    def observe_input(ordinal: int, value: str | None, source: str | None) -> None:
+        state = "missing" if value is None else "empty" if value == "" else "present"
+        observations.append((ordinal, state, source))
+
+    try:
+        case, _, presence = _spans_to_preview_eval_case(spans, _input_observer=observe_input)
+        ordered = sorted(
+            ((ordinal, normalize_span(span)) for ordinal, span in enumerate(spans, 1)),
+            key=lambda item: _sort_key(item[1]),
+        )
+        details: dict[str, Any] = {"failure": None, "candidates": {}, "missing": set()}
+        output = None if has_missing_parents else _preview_output(spans, _details=details)
+        failure = "missing_parents" if has_missing_parents else details["failure"]
+        last_input = observations[-1] if observations else None
+        input_source = (
+            {"ordinal": last_input[0], "path": last_input[2]}
+            if last_input is not None and last_input[1] != "missing"
+            else None
+        )
+        input_state = "missing" if not presence.input else "present" if case.input else "empty"
+        output_state = (
+            "unavailable" if failure else "missing" if output is None else "empty" if output == "" else "present"
+        )
+        input_observations = {ordinal: (state, source) for ordinal, state, source in observations}
+        items = []
+        for order, (ordinal, span) in enumerate(ordered, 1):
+            span_type = classify_span(span)
+            observed = input_observations.get(ordinal)
+            if observed is None:
+                input_info: dict[str, Any] = {
+                    "state": "not_read",
+                    "selection": "ineligible"
+                    if span_type not in (SpanType.AGENT_ROOT, SpanType.LLM_TURN)
+                    else "after_selection",
+                }
+            else:
+                state, source = observed
+                input_info = {"state": state, "selection": "missing" if state == "missing" else "superseded"}
+                if source is not None:
+                    input_info["source_path"] = source
+                if input_source is not None and input_source["ordinal"] == ordinal:
+                    input_info["selection"] = "selected"
+            if failure:
+                output_info: dict[str, Any] = {"state": "unavailable", "selection": failure}
+            elif ordinal in details["candidates"]:
+                output_info = details["candidates"][ordinal]
+            elif ordinal in details["missing"]:
+                output_info = {"state": "missing", "selection": "missing"}
+            else:
+                output_info = {"state": "not_read", "selection": "ineligible"}
+            items.append(
+                {
+                    "ordinal": ordinal,
+                    "order": order,
+                    "classification": span_type.value,
+                    "input": input_info,
+                    "output": output_info,
+                }
+            )
+
+        output_source = next(
+            (
+                {"ordinal": item["ordinal"], "path": item["output"]["source_path"]}
+                for item in items
+                if item["output"].get("selection") == "selected"
+            ),
+            None,
+        )
+        return {
+            "schema_version": 1,
+            "status": "ok",
+            "spans": items,
+            "input": {
+                "state": input_state,
+                "source": input_source,
+                "origin": "placeholder"
+                if presence.input and input_source is None
+                else "observed"
+                if presence.input
+                else "missing",
+                "observed_count": sum(state != "missing" for _, state, _ in observations),
+            },
+            "output": {
+                "state": output_state,
+                "source": output_source,
+                "reason": failure,
+                "observed_count": None if failure else len(details["candidates"]),
+            },
+            "evidence": {
+                "messages": {"present": case.messages is not None, "count": len(case.messages or [])},
+                "tool_calls": {"present": case.tool_calls is not None, "count": len(case.tool_calls or [])},
+                "latency_ms": {"present": case.latency_ms is not None},
+                "cost_usd": {"present": case.cost_usd is not None},
+                "token_count": {"present": case.token_count is not None},
+                "input_tokens": {"present": case.input_tokens is not None},
+                "output_tokens": {"present": case.output_tokens is not None},
+            },
+        }
+    except Exception:
+        return {"schema_version": 1, "status": "unavailable", "reason": "adaptation_failed"}
+
+
+def _adapt_spans(
+    spans: list[dict[str, Any]],
+    *,
+    aggregate_tool_call_attribute_keys: tuple[str, ...],
+    metrics: Iterable[BaseMetric] | None,
+    observe_presence: bool = False,
+    preview_order: bool = False,
+    input_observer: Callable[[int, str | None, str | None], None] | None = None,
+) -> tuple[EvalCase, list[str], TraceEvidencePresence]:
     projection = _TraceProjection.for_metrics(metrics)
-    sorted_spans = sorted((normalize_span(span) for span in spans), key=_sort_key)
+    if not spans:
+        return (
+            EvalCase(input="", output=""),
+            ["No spans found in trace"],
+            TraceEvidencePresence(
+                input=False if projection.input else None, output=False if projection.output else None
+            ),
+        )
+
+    sort_key = _preview_sort_key if preview_order else _sort_key
+    sorted_indexed_spans = sorted(
+        ((ordinal, normalize_span(span)) for ordinal, span in enumerate(spans, 1)), key=lambda item: sort_key(item[1])
+    )
+    sorted_spans = [span for _, span in sorted_indexed_spans]
     warnings: list[str] = []
 
-    content = _TraceContent(projection)
+    content = _TraceContent(projection, observe_presence=observe_presence, input_observer=input_observer)
     if projection.reads_span_content:
-        for span in sorted_spans:
-            content.add_span(span)
+        for ordinal, span in sorted_indexed_spans:
+            content.add_span(span, ordinal=ordinal)
         content.add_aggregate_tool_calls(sorted_spans, aggregate_tool_call_attribute_keys, warnings)
 
     if projection.output and not content.output:
@@ -638,7 +975,14 @@ def spans_to_eval_case(
         metadata=_trace_metadata(spans[0].get("trace_id"), content.root_span) if projection.metadata else None,
     )
 
-    return eval_case, warnings
+    return (
+        eval_case,
+        warnings,
+        TraceEvidencePresence(
+            input=content.input_present if projection.input and observe_presence else None,
+            output=content.output_present if projection.output and observe_presence else None,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -711,8 +1055,18 @@ def _declared_fields(metric: BaseMetric) -> frozenset[MetricInput]:
 class _TraceContent:
     """Accumulates the span-derived EvalCase fields a projection requests."""
 
-    def __init__(self, projection: _TraceProjection) -> None:
+    def __init__(
+        self,
+        projection: _TraceProjection,
+        *,
+        observe_presence: bool = False,
+        input_observer: Callable[[int, str | None, str | None], None] | None = None,
+    ) -> None:
         self._projection = projection
+        self._observe_presence = observe_presence
+        self._input_observer = input_observer
+        self.input_present = False
+        self.output_present = False
         self.user_input: str | None = None
         self.output: str | None = None
         self.messages: list[Message] = []
@@ -721,13 +1075,21 @@ class _TraceContent:
         self._known_tool_calls: list[ToolCall] = []
         self.root_span: dict[str, Any] | None = None
 
-    def add_span(self, span: dict[str, Any]) -> None:
+    def add_span(self, span: dict[str, Any], *, ordinal: int = 0) -> None:
         span_type = classify_span(span)
         if span_type == SpanType.AGENT_ROOT:
             self.root_span = span
-            self._add_user_input(span)
+            self._add_user_input(span, ordinal)
+            if self._observe_presence and self._projection.output:
+                # Legacy adaptation never reads agent output. Malformed root
+                # output must not make the opt-in adapter fail where it succeeds.
+                try:
+                    content, _ = _extract_output_from_span(span, preserve_empty=True)
+                except AttributeError:
+                    content = None
+                self.output_present |= content is not None
         elif span_type == SpanType.LLM_TURN:
-            self._add_user_input(span)
+            self._add_user_input(span, ordinal)
             self._add_llm_output(span)
         elif span_type == SpanType.TOOL_CALL:
             self._add_tool_call(span)
@@ -767,9 +1129,18 @@ class _TraceContent:
             return [Message(role="user", content=self.user_input), *self.messages]
         return self.messages
 
-    def _add_user_input(self, span: dict[str, Any]) -> None:
+    def _add_user_input(self, span: dict[str, Any], ordinal: int) -> None:
         if self._projection.reads_user_input and not self.user_input:
-            self.user_input = _extract_input_from_span(span)
+            if self._observe_presence and self._projection.input:
+                source: list[str] = []
+                self.user_input = _extract_input_from_span(
+                    span, preserve_empty=True, source=source if self._input_observer is not None else None
+                )
+                self.input_present |= self.user_input is not None
+                if self._input_observer is not None:
+                    self._input_observer(ordinal, self.user_input, source[0] if self.user_input is not None else None)
+            else:
+                self.user_input = _extract_input_from_span(span)
         if self._projection.messages:
             attrs = _attrs(span)
             _append_user_messages(
@@ -783,11 +1154,19 @@ class _TraceContent:
             return
         # Intents inform aggregate deduplication even without public messages;
         # execute_tool spans remain the authoritative record (with results).
-        content, turn_tool_calls = _extract_output_from_span(span)
+        content, turn_tool_calls = _extract_output_from_span(
+            span, preserve_empty=self._observe_presence and self._projection.output
+        )
+        if self._projection.output:
+            if self._observe_presence:
+                self.output_present |= content is not None
+            if content:
+                self.output = content
+        # Preserve the legacy message representation for tool-only turns.
+        if content == "":
+            content = None
         if self._projection.reads_tool_activity:
             self._known_tool_calls.extend(turn_tool_calls)
-        if self._projection.output and content:
-            self.output = content
         if self._projection.messages:
             self.messages.append(
                 Message(

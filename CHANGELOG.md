@@ -5,6 +5,31 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0]
+
+### Added
+
+- Protobuf-backed decoding, local file-reference resolution, selected monitor
+  checks, and test and monitor metric input resolution for agent evaluation configurations.
+  These do not validate scoring readiness.
+- `harness-evals trace capture` for collecting OTLP traces locally with Docker or
+  printing a configuration for an existing collector, and `trace list` for inspecting
+  captures without displaying their contents.
+- `harness-evals trace eval` and `trace validate` for local test and monitor metric
+  previews, evidence explanations, mode comparisons and JSON results. Test previews can match one local
+  dataset row, including tool expectations, and apply trace-attribute or prototype-style
+  mapping files; they do not invoke the agent or run the full dataset. Judge calls use providers and models from
+  the configuration; configured local code metrics run during evaluation and their file paths must stay within the
+  source root. Results display the complete evaluation case,
+  observed tool calls and metric reasons. Span-subtree selection, per-metric output projection, extended mapping expressions and HTTP-body
+  reconstruction are supported. Supported composites use the SDK metric factory. Hosted parity is not guaranteed.
+- A versioned JSON trace envelope with producer-reported completeness;
+  explicitly partial captures cannot produce an overall passing preview.
+
+### Changed
+
+- Protobuf is now a core dependency.
+
 ## [0.31.0]
 
 ### Added

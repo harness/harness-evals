@@ -4,6 +4,7 @@ import pytest
 
 from harness_evals import EvalCase
 from harness_evals.core.metric import Dimension
+from harness_evals.core.runner import a_evaluate, evaluate, evaluate_batch_metrics
 from harness_evals.llm.base import BaseLLM
 from harness_evals.metrics.llm_judge.geval import GEvalMetric
 from harness_evals.metrics.llm_judge.rubric_judge import RubricJudgeMetric
@@ -44,19 +45,60 @@ class TestGEvalMetric:
         assert score.value == 0.2
         assert not score.passed
 
-    async def test_clamps_score(self):
-        llm = MockLLM({"reasoning": "test", "score": 1.5})
-        metric = GEvalMetric(llm=llm)
-        ec = EvalCase(input="q", output="a")
-        score = await metric.a_measure(ec)
-        assert score.value == 1.0
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            ({}, 0.0),
+            ({"score": "invalid"}, 0.0),
+            ({"score": None}, 0.0),
+            ({"score": []}, 0.0),
+            ({"score": -0.1}, 0.0),
+            ({"score": 1.5}, 1.0),
+            ({"score": "NaN"}, 1.0),
+            ({"score": float("nan")}, 1.0),
+            ({"score": float("inf")}, 1.0),
+            ({"score": "-inf"}, 0.0),
+            ({"score": True}, 1.0),
+        ],
+    )
+    async def test_baseline_float_score_fallback_and_clamping(self, response, expected):
+        metric = GEvalMetric(llm=MockLLM(response), threshold=0.7)
+        score = await metric.a_measure(EvalCase(input="q", output="a"))
+        assert score.value == expected
+        assert score.passed == (expected >= 0.7)
+        assert score.reason == ""
+        assert score.metadata is None
 
-    async def test_missing_score_defaults_zero(self):
-        llm = MockLLM({"reasoning": "test"})
-        metric = GEvalMetric(llm=llm)
-        ec = EvalCase(input="q", output="a")
-        score = await metric.a_measure(ec)
-        assert score.value == 0.0
+    @pytest.mark.parametrize("raw", [0, 1.0, "0.8"])
+    async def test_valid_scores_include_numeric_strings(self, raw):
+        metric = GEvalMetric(llm=MockLLM({"score": raw}))
+        score = await metric.a_measure(EvalCase(input="q", output="a"))
+        assert score.value == float(raw)
+
+    @pytest.mark.parametrize("threshold", [0.0, 0.7])
+    async def test_malformed_score_falls_back_through_runners(self, threshold):
+        metric = GEvalMetric(llm=MockLLM({"score": "invalid", "reasoning": "judge reason"}), threshold=threshold)
+        case = EvalCase(input="q", output="a")
+        for score, expected_reason in [
+            (evaluate(case, [metric])[0], "judge reason"),
+            ((await a_evaluate(case, [metric]))[0], "judge reason"),
+            (evaluate_batch_metrics([case], [True], [metric])[0], "Averaged over 1 cases"),
+        ]:
+            assert score.value == 0.0
+            assert score.passed == (threshold == 0.0)
+            assert "metric_error" not in (score.metadata or {})
+            assert score.reason == expected_reason
+
+    async def test_valid_zero_score_passes_zero_threshold(self):
+        metric = GEvalMetric(llm=MockLLM({"score": 0}), threshold=0.0)
+        (score,) = await a_evaluate(EvalCase(input="q", output="a"), [metric])
+        assert score.passed
+        assert "metric_error" not in score.metadata
+
+    async def test_non_object_response_preserves_baseline_error(self):
+        metric = GEvalMetric(llm=MockLLM(None))  # type: ignore[arg-type]
+        with pytest.raises(AttributeError):
+            await metric.a_measure(EvalCase(input="q", output="a"))
 
     def test_sync_measure(self):
         llm = MockLLM({"reasoning": "ok", "score": 0.8})
@@ -65,6 +107,32 @@ class TestGEvalMetric:
         score = metric.measure(ec)
         assert score.value == 0.8
         assert score.passed
+
+
+@pytest.mark.unit
+class TestJudgeScoreBehavior:
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            ({}, 0.0),
+            ({"score": None}, 0.0),
+            ({"score": []}, 0.0),
+            ({"score": True}, 1.0),
+            ({"score": "invalid"}, 0.0),
+            ({"score": "NaN"}, 1.0),
+            ({"score": float("nan")}, 1.0),
+            ({"score": float("inf")}, 1.0),
+            ({"score": "-inf"}, 0.0),
+        ],
+    )
+    async def test_score_uses_shared_metric_fallback(self, response, expected):
+        score = await GEvalMetric(llm=MockLLM(response)).a_measure(EvalCase(input="q", output="a"))
+        assert score.value == expected
+
+    @pytest.mark.parametrize(("raw", "expected"), [(0, 0.0), ("0.8", 0.8), (5.5, 1.0), (-1, 0.0)])
+    async def test_score_uses_shared_metric_clamping(self, raw, expected):
+        score = await GEvalMetric(llm=MockLLM({"score": raw})).a_measure(EvalCase(input="q", output="a"))
+        assert score.value == expected
 
 
 @pytest.mark.unit
@@ -202,31 +270,46 @@ class TestGEvalMetricWithRubric:
         assert "integer 0-10" in llm.last_prompt
         assert llm.last_schema["properties"]["score"]["type"] == "integer"
 
-    async def test_rubric_clamps_above(self):
-        llm = MockLLM({"reasoning": "overshoot", "score": 15})
-        metric = GEvalMetric(llm=llm, criteria="q", rubric=self._rubric())
+    @pytest.mark.parametrize(
+        ("response", "expected_raw"),
+        [
+            ({}, 0),
+            ({"score": None}, 0),
+            ({"score": []}, 0),
+            ({"score": "invalid"}, 0),
+            ({"score": "NaN"}, 0),
+            ({"score": float("nan")}, 0),
+            ({"score": "5.5"}, 0),
+            ({"score": 15}, 10),
+            ({"score": -3}, 0),
+            ({"score": True}, 1),
+            ({"score": 5.9}, 5),
+        ],
+    )
+    async def test_baseline_rubric_score_fallback_clamping_and_truncation(self, response, expected_raw):
+        metric = GEvalMetric(llm=MockLLM(response), criteria="q", rubric=self._rubric())
         score = await metric.a_measure(EvalCase(input="q", output="a"))
-        assert score.value == 1.0
-        assert score.metadata["raw_score"] == 10
+        assert score.value == expected_raw / 10
+        assert score.metadata == {"raw_score": expected_raw, "min_score": 0, "max_score": 10}
 
-    async def test_rubric_clamps_below(self):
-        llm = MockLLM({"reasoning": "undershoot", "score": -3})
-        metric = GEvalMetric(llm=llm, criteria="q", rubric=self._rubric())
+    async def test_infinite_rubric_score_preserves_baseline_overflow_error(self):
+        metric = GEvalMetric(llm=MockLLM({"score": float("inf")}), rubric=self._rubric())
+        with pytest.raises(OverflowError):
+            await metric.a_measure(EvalCase(input="q", output="a"))
+
+    @pytest.mark.parametrize("response", [{}, {"score": "invalid"}, {"score": -10}])
+    async def test_rubric_fallback_and_clamping_use_nonzero_minimum(self, response):
+        metric = GEvalMetric(llm=MockLLM(response), rubric=[RubricLevel(2, 6, "range")])
         score = await metric.a_measure(EvalCase(input="q", output="a"))
         assert score.value == 0.0
-        assert score.metadata["raw_score"] == 0
+        assert score.metadata == {"raw_score": 2, "min_score": 2, "max_score": 6}
 
-    async def test_rubric_missing_score_defaults_to_min(self):
-        llm = MockLLM({"reasoning": "forgot"})
-        metric = GEvalMetric(llm=llm, criteria="q", rubric=self._rubric())
+    @pytest.mark.parametrize("raw", [0, 10, "8", 5.0])
+    async def test_rubric_accepts_integer_scores_and_numeric_strings(self, raw):
+        metric = GEvalMetric(llm=MockLLM({"score": raw}), criteria="q", rubric=self._rubric())
         score = await metric.a_measure(EvalCase(input="q", output="a"))
-        assert score.value == 0.0
-
-    async def test_rubric_non_integer_score_falls_back(self):
-        llm = MockLLM({"reasoning": "weird", "score": "abc"})
-        metric = GEvalMetric(llm=llm, criteria="q", rubric=self._rubric())
-        score = await metric.a_measure(EvalCase(input="q", output="a"))
-        assert score.value == 0.0
+        assert score.value == float(raw) / 10
+        assert score.metadata["raw_score"] == int(raw)
 
     def test_rubric_must_contain_rubric_level_instances(self):
         llm = MockLLM({"reasoning": "x", "score": 0})
@@ -450,25 +533,6 @@ class TestGEvalMetricEdgeCases:
         s = await metric.a_measure(EvalCase(input="q", output="a"))
         assert s.value == 0.7
         assert s.metadata is None
-
-    async def test_float_score_with_rubric_truncated_to_int(self):
-        llm = MockLLM({"reasoning": "x", "score": 5.7})
-        metric = GEvalMetric(llm=llm, criteria="x", rubric=[RubricLevel(0, 10, "d")])
-        s = await metric.a_measure(EvalCase(input="q", output="a"))
-        assert abs(s.value - 0.5) < 1e-9
-        assert s.metadata["raw_score"] == 5
-
-    async def test_none_score_returns_zero(self):
-        llm = MockLLM({"reasoning": "x", "score": None})
-        metric = GEvalMetric(llm=llm, criteria="x")
-        s = await metric.a_measure(EvalCase(input="q", output="a"))
-        assert s.value == 0.0
-
-    async def test_none_score_with_rubric_returns_zero(self):
-        llm = MockLLM({"reasoning": "x", "score": None})
-        metric = GEvalMetric(llm=llm, criteria="x", rubric=[RubricLevel(0, 10, "d")])
-        s = await metric.a_measure(EvalCase(input="q", output="a"))
-        assert s.value == 0.0
 
     async def test_braces_in_input_output_dont_break_format(self):
         ec = EvalCase(

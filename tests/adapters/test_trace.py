@@ -2,6 +2,7 @@
 langfuse-marker, and span_type dialects, plus the unscorable-content signal."""
 
 import json
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -143,6 +144,71 @@ def _langfuse_trace():
             },
         ),
     ]
+
+
+def test_preview_span_order_preserves_legacy_ties_and_compares_mixed_timestamp_precision():
+    early = {**_semconv_llm("exact early", span_id="z"), "start_time_unix_nano": 1_720_000_000_000_000_000}
+    late = {**_semconv_llm("exact late", span_id="a"), "start_time_unix_nano": 1_720_000_000_000_000_100}
+    early["start_timestamp"] = late["start_timestamp"] = 1_720_000_000.0
+    legacy = {**_semconv_llm("legacy", span_id="b"), "start_timestamp": 1_720_000_000.0}
+    case, _, _ = trace_adapter._spans_to_preview_eval_case([late, legacy, early])
+    assert [message.content for message in case.messages] == ["exact late", "legacy", "exact early"]
+    assert case.output == "exact early"
+    assert case == spans_to_eval_case([late, legacy, early])[0]
+
+    # Both mixed and exact ties preserve the caller's order.
+    tied = {**late, "start_time_unix_nano": early["start_time_unix_nano"]}
+    for turns, expected in (
+        ([legacy, early], ["legacy", "exact early"]),
+        ([early, legacy], ["exact early", "legacy"]),
+        ([early, tied], ["exact early", "exact late"]),
+        ([tied, early], ["exact late", "exact early"]),
+    ):
+        case, _, _ = trace_adapter._spans_to_preview_eval_case(turns)
+        assert [message.content for message in case.messages] == expected
+        assert case.output == expected[-1]
+
+    # Legacy ties (including invalid exact values) follow the caller's order.
+    first = {**_semconv_llm("first", span_id="z"), "start_time_unix_nano": True}
+    second = {**_semconv_llm("second", span_id="a"), "start_time_unix_nano": -1}
+    for turns, expected in (([first, second], ["first", "second"]), ([second, first], ["second", "first"])):
+        case, _, _ = trace_adapter._spans_to_preview_eval_case(turns)
+        assert case.output == expected[-1]
+        assert [message.content for message in case.messages] == expected
+
+
+@pytest.mark.parametrize(
+    ("nanos", "seconds"),
+    [(100_000_000, 0.1), (1_720_000_000_100_000_000, 1_720_000_000.1), (1, 1e-9)],
+)
+def test_preview_fractional_mixed_timestamp_ties_preserve_input_order(nanos, seconds):
+    exact = {**_semconv_llm("exact"), "start_time_unix_nano": nanos, "start_timestamp": seconds}
+    legacy = {**_semconv_llm("legacy"), "start_timestamp": seconds}
+    for turns, expected in (([legacy, exact], ["legacy", "exact"]), ([exact, legacy], ["exact", "legacy"])):
+        case, _, _ = trace_adapter._spans_to_preview_eval_case(turns)
+        assert [message.content for message in case.messages] == expected
+        assert case.output == expected[-1]
+
+
+def test_preview_fractional_exact_nanoseconds_follow_shared_float_order():
+    nanos = 1_720_000_000_100_000_000
+    seconds = 1_720_000_000.1
+    early = {**_semconv_llm("early"), "start_time_unix_nano": nanos, "start_timestamp": seconds}
+    late = {**_semconv_llm("late"), "start_time_unix_nano": nanos + 100, "start_timestamp": seconds}
+    legacy = {**_semconv_llm("legacy"), "start_timestamp": seconds}
+    case, _, _ = trace_adapter._spans_to_preview_eval_case([late, legacy, early])
+    assert [message.content for message in case.messages] == ["late", "legacy", "early"]
+    assert case.output == "early"
+    assert case == spans_to_eval_case([late, legacy, early])[0]
+
+
+def test_fractional_legacy_timestamp_order_remains_unchanged():
+    seconds = 1_720_000_000.1
+    timestamps = (math.nextafter(seconds, -math.inf), seconds, math.nextafter(seconds, math.inf))
+    turns = [{**_semconv_llm(str(index)), "start_timestamp": ts} for index, ts in enumerate(timestamps)]
+    case, _ = spans_to_eval_case(list(reversed(turns)))
+    assert [message.content for message in case.messages] == ["0", "1", "2"]
+    assert case.output == "2"
 
 
 class TestClassifyDialects:

@@ -13,6 +13,44 @@ from harness_evals.metrics.grounding.spec_grounding import SpecGroundingMetric
 from harness_evals.metrics.safety.role_violation import RoleViolationMetric
 
 
+def test_builtins_only_factory_ignores_plugins_and_keeps_default_plugin_support(monkeypatch):
+    from harness_evals import plugins
+    from harness_evals.metrics.deterministic.exact_match import ExactMatchMetric
+    from harness_evals.metrics.operational.latency import LatencyMetric
+
+    calls = []
+
+    def registered():
+        calls.append(True)
+        return {"latency": ExactMatchMetric, "custom": ExactMatchMetric}
+
+    monkeypatch.setattr(plugins, "registered_metrics", registered)
+    monkeypatch.setattr(factory, "_catalog_registry", factory._catalog_registry.__wrapped__)
+    config = {
+        "metrics": [
+            {
+                "ref": "nested",
+                "type": "composite",
+                "config": {
+                    "metrics": [
+                        {
+                            "ref": "latency",
+                            "type": "heuristic",
+                            "config": {"kind": "latency", "options": {"max_ms": 12}},
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    result = build_metric("composite", config, builtins_only=True)
+    assert isinstance(result.sub_metrics[0].sub_metrics[0], LatencyMetric)
+    assert calls == []
+    assert isinstance(build_metric("heuristic", {"kind": "latency"}), ExactMatchMetric)
+    assert isinstance(build_metric("heuristic", {"kind": "custom"}), ExactMatchMetric)
+    assert calls
+
+
 class TestBuildMetric:
     def test_heuristic_regex_from_catalog(self):
         m = build_metric("heuristic", {"kind": "regex"}, score_name="regex_match", threshold=1.0)

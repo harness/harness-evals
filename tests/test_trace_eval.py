@@ -509,10 +509,41 @@ def test_limits_reference_escape_and_truncation(tmp_path, capsys):
     agent.write_text(json.dumps(agent_data))
     assert main(args(tmp_path, agent, trace)) == 2
     assert "outside" not in capsys.readouterr().err
-    agent_data["evals"][0]["metricSets"] = ["../sets/metrics.yaml"] * 101
+    agent_data["evals"][0]["metricSets"] = []
     agent.write_text(json.dumps(agent_data))
     assert main(args(tmp_path, agent, trace)) == 2
-    assert "100" in capsys.readouterr().err
+    assert "at least one" in capsys.readouterr().err
+
+
+def test_test_mode_allows_more_than_100_metric_set_references(tmp_path, capsys):
+    agent, trace = setup_files(
+        tmp_path,
+        [metric(options={"max_ms": 100})],
+        overrides={"test": {"dataset": {"itemsPath": "../empty.json"}}},
+    )
+    (tmp_path / "empty.json").write_text("[]")
+    sets_dir = tmp_path / "sets"
+    refs = []
+    for idx in range(101):
+        (sets_dir / f"m{idx}.yaml").write_text(
+            json.dumps(
+                {
+                    "identifier": f"set-{idx}",
+                    "name": f"Set {idx}",
+                    "metrics": [metric(f"latency-{idx}", options={"max_ms": 100})],
+                }
+            )
+        )
+        refs.append(f"../sets/m{idx}.yaml")
+    agent_data = json.loads(agent.read_text())
+    agent_data["evals"][0]["metricSets"] = refs
+    agent.write_text(json.dumps(agent_data))
+    assert main(args(tmp_path, agent, trace, "--mode", "test")) == 0
+    assert "Result: PASS" in capsys.readouterr().out
+    agent_data["evals"][0]["metricSets"] = []
+    agent.write_text(json.dumps(agent_data))
+    assert main(args(tmp_path, agent, trace, "--mode", "test")) == 2
+    assert "at least one test" in capsys.readouterr().err
 
 
 def test_ambiguous_trace_and_group_are_rejected(tmp_path, capsys):

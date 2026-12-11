@@ -177,8 +177,8 @@ def _load_monitor(
         if not comparison_only and selected.monitor.scope != pb.MONITOR_SCOPE_TRACE:
             raise _PreviewInputError("Only trace-scope monitors are supported; Group preview is not implemented.")
         refs = resolve_metric_set_references(selected, "monitor")
-        if not refs or len(refs) > 100:
-            raise _PreviewInputError("Select between 1 and 100 monitor metric-set references.")
+        if not refs:
+            raise _PreviewInputError("Select at least one monitor metric-set reference.")
         sets = {}
         ordered = []
         output_paths: dict[str, str] = {}
@@ -276,8 +276,8 @@ def _load_test(
         ):
             raise _PreviewInputError("The selected test configuration is incomplete.")
         refs = resolve_metric_set_references(chosen, "test")
-        if not refs or len(refs) > 100:
-            raise _PreviewInputError("Select between 1 and 100 test metric-set references.")
+        if not refs:
+            raise _PreviewInputError("Select at least one test metric-set reference.")
         output_paths: dict[str, str] = {}
         sets = [_metric_set_for_preview(_config_yaml(root, source, ref, root_fd), output_paths) for ref in refs]
         metrics = tuple(

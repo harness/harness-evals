@@ -5,6 +5,14 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0]
+
+### Added
+
+- `PrecomputedAgent` and `DatasetOutputs` messages describing the saved `(dataset, item) -> output` mapping
+  of a precomputed agent, and an optional `Agent.precomputed` field that carries it. The field is mutually
+  exclusive with the live agent fields; consumers enforce this.
+
 ## [0.32.0]
 
 ### Added

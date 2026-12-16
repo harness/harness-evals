@@ -23,6 +23,10 @@ message Agent {
   map<string, AgentEnvironment> environments = 8;
   // Presence enables multi-turn handling.
   optional AgentConversation conversation = 9;
+  // Replays saved outputs instead of calling an endpoint. Mutually exclusive
+  // with the live fields (request, response, environments, conversation);
+  // consumers enforce this.
+  optional PrecomputedAgent precomputed = 10;
 }
 
 message AgentRequest {
@@ -250,4 +254,16 @@ message DatasetItem {
   repeated google.protobuf.Struct expected_tool_calls = 8 [json_name = "expectedToolCalls"];
   optional string comments = 9;
   optional uint32 sort_order = 10 [json_name = "sortOrder"];
+}
+
+// Saved outputs that a precomputed agent returns instead of calling an endpoint.
+message PrecomputedAgent {
+  repeated DatasetOutputs datasets = 1;
+}
+
+message DatasetOutputs {
+  // Identifier of the dataset these outputs belong to.
+  string dataset_ref = 1 [json_name = "datasetRef"];
+  // Item id -> output object.
+  map<string, google.protobuf.Struct> outputs_by_item_id = 2 [json_name = "outputsByItemId"];
 }

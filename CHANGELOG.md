@@ -5,6 +5,32 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0]
+
+### Added
+
+- `BedrockAnthropicLLM` authenticates with AWS SigV4 as well as a Bedrock API key: pass
+  `aws_access_key_id` / `aws_secret_access_key` / `aws_session_token`, or a `credentials_provider`
+  callable (returning `AwsCredentials`) that is read before every request so refreshed STS credentials
+  are picked up. With neither a bearer key nor explicit credentials it falls back to the default AWS
+  credential chain. SigV4 needs the new `bedrock` extra (`pip install harness-evals[bedrock]`), which
+  is also part of `all`.
+- `build_llm_provider` routes `provider: anthropic` + `bedrock: true` metadata with
+  `aws_auth: sigv4` to SigV4, reading `aws_access_key_id`, `aws_secret_access_key`,
+  `aws_session_token` or an `aws_credentials_provider` callable.
+
+- `VertexAnthropicLLM` (Claude on Google Vertex AI) and `BearerTokenOpenAILLM` (OpenAI-compatible endpoints,
+  including Vertex AI's OpenAI endpoint, authenticated with a bearer token). Both take a fixed `access_token` or a
+  `token_provider` callable read before every request; a rotated token rebuilds the client.
+- `build_llm_provider` routes `vertex: true` metadata (`project_id`, `region`) and `access_token` /
+  `access_token_provider` metadata with a `base_url` to those clients, and passes `default_headers` metadata to
+  `OpenAILLM` (new `default_headers` constructor argument) for gateways authenticated by a custom header.
+
+### Changed
+
+- `BedrockAnthropicLLM` without any credentials no longer raises `No Bedrock API key`; it uses the
+  default AWS credential chain.
+
 ## [0.33.0]
 
 ### Added

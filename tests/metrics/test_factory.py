@@ -1173,3 +1173,73 @@ class TestBuildEmbeddingProviderGatewayRouting:
 
         build_embedding_provider({"provider": "harness_gateway", "api_key": "pat.configured.tok.secret"})
         assert keys == ["pat.configured.tok.secret"]
+
+
+class TestBuildLLMProviderBedrockSigV4:
+    """``aws_auth: sigv4`` routes STS credentials to BedrockAnthropicLLM and never sends a bearer key."""
+
+    @pytest.fixture(autouse=True)
+    def _patch(self, monkeypatch):
+        import sys
+        from unittest.mock import MagicMock
+
+        self.captured: dict = {}
+
+        def fake_ctor(**kwargs):
+            self.captured = kwargs
+            return MagicMock()
+
+        mock_anthropic = MagicMock()
+        mock_anthropic.AsyncAnthropicBedrock.side_effect = fake_ctor
+        monkeypatch.setitem(sys.modules, "anthropic", mock_anthropic)
+        monkeypatch.setitem(sys.modules, "botocore", MagicMock())
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def test_static_sts_credentials(self):
+        from harness_evals.metrics.factory import build_llm_provider
+
+        build_llm_provider(
+            {
+                "metadata": {
+                    "provider": "anthropic",
+                    "bedrock": True,
+                    "region": "us-east-1",
+                    "aws_auth": "sigv4",
+                    "aws_access_key_id": "AKIA",
+                    "aws_secret_access_key": "sec",
+                    "aws_session_token": "tok",
+                    "api_key": "ignored-bearer",
+                }
+            }
+        )
+        assert self.captured["aws_access_key"] == "AKIA"
+        assert self.captured["aws_session_token"] == "tok"
+        assert self.captured["aws_region"] == "us-east-1"
+        assert "api_key" not in self.captured
+
+    def test_credentials_provider_callable(self):
+        from harness_evals.llm.bedrock import AwsCredentials, BedrockAnthropicLLM
+        from harness_evals.metrics.factory import build_llm_provider
+
+        llm = build_llm_provider(
+            {
+                "metadata": {
+                    "provider": "bedrock_anthropic",
+                    "aws_auth": "sigv4",
+                    "region": "us-east-1",
+                    "aws_credentials_provider": lambda: AwsCredentials("A", "S"),
+                }
+            }
+        )
+        assert isinstance(llm, BedrockAnthropicLLM)
+        assert llm._client is not None
+        assert self.captured["aws_access_key"] == "A"
+        assert "aws_session_token" not in self.captured
+
+    def test_bearer_path_unchanged_without_sigv4(self):
+        from harness_evals.metrics.factory import build_llm_provider
+
+        build_llm_provider({"metadata": {"provider": "anthropic", "bedrock": True, "api_key": "bearer"}})
+        assert self.captured["api_key"] == "bearer"
+        assert "aws_access_key" not in self.captured

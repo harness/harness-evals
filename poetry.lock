@@ -239,7 +239,7 @@ files = [
     {file = "annotated_types-0.7.0-py3-none-any.whl", hash = "sha256:1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53"},
     {file = "annotated_types-0.7.0.tar.gz", hash = "sha256:aff07c09a53a08bc8cfccb9c85b05f1aa9a2a6f23728d790723543408344ce89"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"decision\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\""}
 
 [[package]]
 name = "anthropic"
@@ -252,7 +252,7 @@ files = [
     {file = "anthropic-0.99.0-py3-none-any.whl", hash = "sha256:c44469b746ab2ef19a4c52dcbdb98e17bc95c60bebdd18ec40d76d2d23592b49"},
     {file = "anthropic-0.99.0.tar.gz", hash = "sha256:16f41e00f215ed2d193b146be3dd567c4319c32ed3af6c8725d68ba875257c1c"},
 ]
-markers = {main = "extra == \"llm\" or extra == \"all\""}
+markers = {main = "extra == \"llm\" or extra == \"bedrock\" or extra == \"all\""}
 
 [package.dependencies]
 anyio = ">=3.5.0,<5"
@@ -282,7 +282,7 @@ files = [
     {file = "anyio-4.15.1-py3-none-any.whl", hash = "sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101"},
     {file = "anyio-4.15.1.tar.gz", hash = "sha256:9f28306018cbd6d329e64a36d58256edff76dd996fe423bc957326e578b82a94"},
 ]
-markers = {main = "sys_platform != \"emscripten\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") and python_version <= \"3.15\" or python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"cost\") or sys_platform != \"emscripten\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\""}
+markers = {main = "sys_platform != \"emscripten\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") and python_version <= \"3.15\" or python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"cost\") or sys_platform != \"emscripten\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\""}
 
 [package.dependencies]
 idna = ">=2.8"
@@ -323,7 +323,7 @@ description = "The AWS SDK for Python (Boto3)"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\")"
+markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\") or extra == \"bedrock\" or extra == \"all\""
 files = [
     {file = "boto3-1.44.16-py3-none-any.whl", hash = "sha256:2cb7e76959733cdf5cc00feaf8de11c97d53e70a33bfdcb10f10ab46d9fa0a7b"},
     {file = "boto3-1.44.16.tar.gz", hash = "sha256:dcc1302ec6bc70d7f9dd48be522e7bce1be998d1257720d1f7e8ca97d6bdea73"},
@@ -344,7 +344,7 @@ description = "Low-level, data-driven core of boto 3."
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\")"
+markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\") or extra == \"bedrock\" or extra == \"all\""
 files = [
     {file = "botocore-1.44.16-py3-none-any.whl", hash = "sha256:ce4214fde5f76d3a154284cd9476c31cbaf36d744215bfde31b2b0a5fbcce385"},
     {file = "botocore-1.44.16.tar.gz", hash = "sha256:a3a74e509c939c9ccb4f9f21ac6492aece27700b41ff8eff7c82f49f9f7cff11"},
@@ -739,7 +739,7 @@ files = [
     {file = "distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2"},
     {file = "distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\""}
+markers = {main = "python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"cost\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\""}
 
 [[package]]
 name = "docstring-parser"
@@ -752,7 +752,7 @@ files = [
     {file = "docstring_parser-0.18.0-py3-none-any.whl", hash = "sha256:b3fcbed555c47d8479be0796ef7e19c2670d428d72e96da63f3a40122860374b"},
     {file = "docstring_parser-0.18.0.tar.gz", hash = "sha256:292510982205c12b1248696f44959db3cdd1740237a968ea1e2e7a900eeb2015"},
 ]
-markers = {main = "extra == \"llm\" or extra == \"all\""}
+markers = {main = "extra == \"llm\" or extra == \"bedrock\" or extra == \"all\""}
 
 [package.extras]
 dev = ["pre-commit (>=2.16.0) ; python_version >= \"3.9\"", "pydoctor (>=25.4.0)", "pytest"]
@@ -1228,7 +1228,7 @@ files = [
     {file = "h11-0.16.0-py3-none-any.whl", hash = "sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"},
     {file = "h11-0.16.0.tar.gz", hash = "sha256:4e35b956cf45792e4caa5885e69fba00bdbc6ffafbfa020300e549b208ee5ff1"},
 ]
-markers = {main = "sys_platform != \"emscripten\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") and python_version <= \"3.15\" or python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"cost\") or sys_platform != \"emscripten\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\""}
+markers = {main = "sys_platform != \"emscripten\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") and python_version <= \"3.15\" or python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"cost\") or sys_platform != \"emscripten\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\""}
 
 [[package]]
 name = "h2"
@@ -1302,7 +1302,7 @@ files = [
     {file = "httpcore-1.0.9-py3-none-any.whl", hash = "sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"},
     {file = "httpcore-1.0.9.tar.gz", hash = "sha256:6e34463af53fd2ab5d807f399a9b45ea31c3dfa2276f15a2c3f00afff6e176e8"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\""}
 
 [package.dependencies]
 certifi = "*"
@@ -1348,7 +1348,7 @@ files = [
     {file = "httpx-0.28.1-py3-none-any.whl", hash = "sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"},
     {file = "httpx-0.28.1.tar.gz", hash = "sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\""}
 
 [package.dependencies]
 anyio = "*"
@@ -1482,7 +1482,7 @@ files = [
     {file = "idna-3.20-py3-none-any.whl", hash = "sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"},
     {file = "idna-3.20.tar.gz", hash = "sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\" or extra == \"otlp\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\" or extra == \"otlp\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\" or extra == \"otlp\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\" or extra == \"otlp\""}
 
 [package.extras]
 all = ["coverage (>=7.10.0)", "hypothesis (>=6.141.1)", "mypy (>=1.11.2)", "pytest (>=8.3.2)", "ruff (>=0.16.0)", "ty (>=0.0.37)"]
@@ -1657,7 +1657,7 @@ files = [
     {file = "jiter-0.19.0-graalpy313-graalpy253_313_native-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2c82005ee84b348cee72a8df6672b5d6c9fe9db4b81c98b84a28155d447d2348"},
     {file = "jiter-0.19.0.tar.gz", hash = "sha256:ba3064f8be276d7cfb83c2fb85c858be533da2c2f80f9b048c3781b45a57a195"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\""}
+markers = {main = "python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"cost\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\""}
 
 [[package]]
 name = "jmespath"
@@ -1666,7 +1666,7 @@ description = "JSON Matching Expressions"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\")"
+markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\") or extra == \"bedrock\" or extra == \"all\""
 files = [
     {file = "jmespath-1.1.0-py3-none-any.whl", hash = "sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64"},
     {file = "jmespath-1.1.0.tar.gz", hash = "sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d"},
@@ -2531,7 +2531,7 @@ files = [
     {file = "pydantic-2.14.4-py3-none-any.whl", hash = "sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc"},
     {file = "pydantic-2.14.4.tar.gz", hash = "sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"decision\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\""}
 
 [package.dependencies]
 annotated-types = ">=0.6.0"
@@ -2692,7 +2692,7 @@ files = [
     {file = "pydantic_core-2.50.5-pp311-pypy311_pp80-win_amd64.whl", hash = "sha256:b6f48c4bf1c77ace644b125f168418438fbc9b8e4c3b290915cc7d055d83c8b1"},
     {file = "pydantic_core-2.50.5.tar.gz", hash = "sha256:1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"decision\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\""}
 
 [package.dependencies]
 typing-extensions = ">=4.16.0"
@@ -2835,7 +2835,7 @@ description = "Extensions to the standard Python datetime module"
 optional = true
 python-versions = "!=3.0.*,!=3.1.*,!=3.2.*,>=2.7"
 groups = ["main"]
-markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\")"
+markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\") or extra == \"bedrock\" or extra == \"all\""
 files = [
     {file = "python-dateutil-2.9.0.post0.tar.gz", hash = "sha256:37dd54208da7e1cd875388217d5e00ebd4179249f90fb72437e91a35459a0ad3"},
     {file = "python_dateutil-2.9.0.post0-py2.py3-none-any.whl", hash = "sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427"},
@@ -3316,7 +3316,7 @@ description = "An Amazon S3 Transfer Manager"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\")"
+markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\") or extra == \"bedrock\" or extra == \"all\""
 files = [
     {file = "s3transfer-0.19.2-py3-none-any.whl", hash = "sha256:d8168eccca828cbb2cd573675333f3bddd254313a9c42494b84c76b539e8ba25"},
     {file = "s3transfer-0.19.2.tar.gz", hash = "sha256:ba0309fd86be3c27dbf78cdd813c13c5e1df16e5874b99d2535ebbdfb9892993"},
@@ -3370,7 +3370,7 @@ description = "Python 2 and 3 compatibility utilities"
 optional = true
 python-versions = "!=3.0.*,!=3.1.*,!=3.2.*,>=2.7"
 groups = ["main"]
-markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\")"
+markers = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\") or extra == \"bedrock\" or extra == \"all\""
 files = [
     {file = "six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"},
     {file = "six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81"},
@@ -3387,7 +3387,7 @@ files = [
     {file = "sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2"},
     {file = "sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\""}
+markers = {main = "python_version <= \"3.13\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\") or python_version <= \"3.15\" and (extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"cost\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\""}
 
 [[package]]
 name = "tenacity"
@@ -3610,7 +3610,7 @@ files = [
     {file = "typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"},
     {file = "typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5"},
 ]
-markers = {main = "python_version < \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\" or extra == \"otlp\") or python_version < \"3.13\" or python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"decision\" or extra == \"otlp\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"decision\" or extra == \"otlp\""}
+markers = {main = "python_version < \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"harness\" or extra == \"benchmarks\" or extra == \"decision\" or extra == \"otlp\") or python_version < \"3.13\" or python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\" or extra == \"otlp\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\" or extra == \"otlp\""}
 
 [[package]]
 name = "typing-inspection"
@@ -3623,7 +3623,7 @@ files = [
     {file = "typing_inspection-0.4.5-py3-none-any.whl", hash = "sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39"},
     {file = "typing_inspection-0.4.5.tar.gz", hash = "sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7"},
 ]
-markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"decision\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"llm\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\") or extra == \"llm\" or extra == \"all\" or extra == \"langfuse\" or extra == \"bedrock\" or extra == \"decision\""}
 
 [package.dependencies]
 typing-extensions = ">=4.15.0"
@@ -3639,7 +3639,7 @@ files = [
     {file = "urllib3-2.8.0-py3-none-any.whl", hash = "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"},
     {file = "urllib3-2.8.0.tar.gz", hash = "sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63"},
 ]
-markers = {main = "(extra == \"cost\" or extra == \"all\" or extra == \"otlp\" or extra == \"langfuse\") and python_version <= \"3.15\" or extra == \"otlp\" or extra == \"all\" or extra == \"langfuse\""}
+markers = {main = "python_version <= \"3.15\" and (extra == \"cost\" or extra == \"all\" or extra == \"bedrock\" or extra == \"otlp\" or extra == \"langfuse\") or extra == \"bedrock\" or extra == \"all\" or extra == \"otlp\" or extra == \"langfuse\""}
 
 [package.extras]
 brotli = ["brotli (>=1.2.0) ; platform_python_implementation == \"CPython\"", "brotlicffi (>=1.2.0.0) ; platform_python_implementation != \"CPython\""]
@@ -3934,7 +3934,8 @@ test = ["big-O", "jaraco.functools", "jaraco.itertools", "jaraco.test", "more_it
 type = ["pytest-mypy"]
 
 [extras]
-all = ["anthropic", "httpx", "langfuse", "litellm", "openai", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "pyjwt", "typesafe-sdk"]
+all = ["anthropic", "boto3", "httpx", "langfuse", "litellm", "openai", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "pyjwt", "typesafe-sdk"]
+bedrock = ["anthropic", "boto3"]
 benchmarks = ["httpx"]
 cost = ["litellm"]
 decision = ["typesafe-sdk"]
@@ -3947,4 +3948,4 @@ similarity = []
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4"
-content-hash = "a9112407aa8f9e20539a24b769677fbf1245e65f2893fc203bbb5795c46c7dd4"
+content-hash = "094806aacfca63d4230d25e018fe6948e0968c9f4c34f0fe6961bedf63489322"

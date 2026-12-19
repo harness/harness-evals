@@ -52,6 +52,7 @@ class OpenAILLM(BaseLLM):
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
         max_retries: int | None = None,
+        default_headers: dict[str, str] | None = None,
     ) -> None:
         try:
             import openai  # noqa: F811
@@ -73,6 +74,8 @@ class OpenAILLM(BaseLLM):
             client_kwargs["base_url"] = base_url
         if organization:
             client_kwargs["organization"] = organization
+        if default_headers:
+            client_kwargs["default_headers"] = dict(default_headers)
         self._client = openai.AsyncOpenAI(**client_kwargs)
 
     def _pricing_model(self) -> str:

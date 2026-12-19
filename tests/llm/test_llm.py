@@ -494,6 +494,7 @@ class TestBedrockAnthropicLLM:
             return client
 
         mock_anthropic = MagicMock()
+        self.mock_anthropic = mock_anthropic
         mock_anthropic.AsyncAnthropicBedrock.side_effect = fake_bedrock_ctor
         monkeypatch.setitem(sys.modules, "anthropic", mock_anthropic)
         # Bedrock must not depend on a direct-Anthropic key or ambient AWS env.
@@ -514,13 +515,63 @@ class TestBedrockAnthropicLLM:
         assert self.client_kwargs.get("api_key") == "bedrock-bearer-token"
         assert self.client_kwargs.get("aws_region") == "us-east-2"
 
-    def test_requires_bearer_key(self):
-        # Bearer-only: no api_key and no AWS_BEARER_TOKEN_BEDROCK must raise, rather than let the
-        # SDK fall through to an AWS IAM/SigV4 path (which needs boto3) and fail confusingly.
+    @pytest.fixture
+    def _fake_botocore(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "botocore", MagicMock())
+
+    @pytest.mark.usefixtures("_fake_botocore")
+    def test_no_bearer_falls_back_to_default_aws_credential_chain(self):
         from harness_evals.llm.bedrock import BedrockAnthropicLLM
 
-        with pytest.raises(ValueError, match="No Bedrock API key"):
-            BedrockAnthropicLLM(model="m", api_key=None)
+        BedrockAnthropicLLM(model="m", aws_region="us-east-1")
+        assert "api_key" not in self.client_kwargs
+        assert "aws_access_key" not in self.client_kwargs
+        assert self.client_kwargs["aws_region"] == "us-east-1"
+
+    def test_sigv4_requires_botocore(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "botocore", None)
+        from harness_evals.llm.bedrock import BedrockAnthropicLLM
+
+        with pytest.raises(ImportError, match=r"harness-evals\[bedrock\]"):
+            BedrockAnthropicLLM(model="m")
+
+    @pytest.mark.usefixtures("_fake_botocore")
+    def test_explicit_credentials_use_sigv4_client(self):
+        llm = self._make(api_key=None, aws_access_key_id="AKIA", aws_secret_access_key="sec", aws_session_token="tok")
+        assert self.client_kwargs["aws_access_key"] == "AKIA"
+        assert self.client_kwargs["aws_secret_key"] == "sec"
+        assert self.client_kwargs["aws_session_token"] == "tok"
+        assert "api_key" not in self.client_kwargs
+        assert "sec" not in repr(llm) and "tok" not in repr(llm)
+
+    def test_bearer_and_explicit_credentials_are_mutually_exclusive(self):
+        with pytest.raises(ValueError, match="not both"):
+            self._make(aws_access_key_id="AKIA", aws_secret_access_key="sec")
+
+    def test_access_key_requires_secret_key(self):
+        with pytest.raises(ValueError, match="together"):
+            self._make(api_key=None, aws_access_key_id="AKIA")
+
+    def test_credentials_provider_excludes_bearer(self):
+        from harness_evals.llm.bedrock import AwsCredentials
+
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            self._make(credentials_provider=lambda: AwsCredentials("a", "b"))
+
+    @pytest.mark.usefixtures("_fake_botocore")
+    async def test_credentials_provider_rebuilds_client_only_when_credentials_change(self):
+        from harness_evals.llm.bedrock import AwsCredentials
+
+        creds = [AwsCredentials("A1", "S1", "T1")]
+        llm = self._make(api_key=None, credentials_provider=lambda: creds[0])
+        await llm.generate("hi")
+        await llm.generate("hi")
+        assert self.client_kwargs["aws_access_key"] == "A1"
+        assert self.mock_anthropic.AsyncAnthropicBedrock.call_count == 1
+        creds[0] = AwsCredentials("A2", "S2", "T2")
+        await llm.generate("hi")
+        assert self.client_kwargs["aws_access_key"] == "A2"
+        assert self.mock_anthropic.AsyncAnthropicBedrock.call_count == 2
 
     def test_does_not_require_anthropic_api_key(self):
         # A bearer is sufficient; ANTHROPIC_API_KEY is neither needed nor used.

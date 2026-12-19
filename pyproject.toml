@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "harness-evals"
-version = "0.33.0"
+version = "0.34.0"
 description = "Open-source AI evaluation framework for LLM agents, prompts, and structured outputs"
 readme = "README.md"
 license = "Apache-2.0"
@@ -33,6 +33,7 @@ pyyaml = ">=6.0"
 certifi = ">=2026.10.19"
 openai = { version = ">=1.40", optional = true }
 anthropic = { version = ">=0.60", optional = true }  # >=0.60 for AWS Bedrock API-key (bearer) auth
+boto3 = { version = ">=1.34", optional = true }  # SigV4 signing for Bedrock IAM auth
 opentelemetry-sdk = { version = ">=1.20", optional = true }
 opentelemetry-exporter-otlp-proto-grpc = { version = ">=1.20", optional = true }
 opentelemetry-exporter-otlp-proto-http = { version = ">=1.20", optional = true }
@@ -47,6 +48,7 @@ protobuf = ">=6.31.1,<7"
 
 [tool.poetry.extras]
 llm = ["openai", "anthropic"]
+bedrock = ["anthropic", "boto3"]
 cost = ["litellm"]
 decision = ["typesafe-sdk"]
 otlp = ["opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-exporter-otlp-proto-http"]
@@ -54,7 +56,7 @@ similarity = []  # Compatibility no-op: BLEU is dependency-free and included in 
 harness = ["httpx", "pyjwt"]
 langfuse = ["langfuse"]
 benchmarks = ["httpx"]
-all = ["openai", "anthropic", "litellm", "typesafe-sdk", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-exporter-otlp-proto-http", "httpx", "pyjwt", "langfuse"]
+all = ["openai", "anthropic", "boto3", "litellm", "typesafe-sdk", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-grpc", "opentelemetry-exporter-otlp-proto-http", "httpx", "pyjwt", "langfuse"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8.0"

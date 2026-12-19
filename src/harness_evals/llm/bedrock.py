@@ -8,7 +8,7 @@ Two clients, each subclassing its direct-API counterpart and overriding only wha
   (``https://bedrock-runtime.<region>.amazonaws.com/openai/v1``).
 
 Both authenticate with a Bedrock **API key (bearer token)**: constructor ``api_key`` or the
-``AWS_BEARER_TOKEN_BEDROCK`` env var. Region: ``aws_region``, or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
+``AWS_BEARER_TOKEN_BEDROCK`` env var. ``BedrockAnthropicLLM`` additionally supports AWS SigV4. Region: ``aws_region``, or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
 ``model`` is a Bedrock model id / inference-profile id or ARN.
 """
 
@@ -17,10 +17,22 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 from harness_evals.llm.anthropic import AnthropicLLM
 from harness_evals.llm.base import _retry_kwargs
 from harness_evals.llm.openai import OpenAILLM, _record_openai_usage
+
+
+@dataclass(frozen=True)
+class AwsCredentials:
+    """Short-lived AWS credentials (e.g. STS) used to SigV4-sign Bedrock requests."""
+
+    access_key_id: str
+    secret_access_key: str
+    session_token: str | None = None
 
 
 class BedrockAnthropicLLM(AnthropicLLM):
@@ -33,10 +45,16 @@ class BedrockAnthropicLLM(AnthropicLLM):
     Sampling params (``temperature``, ``top_p``, ``top_k``) are sent only when explicitly set;
     some Claude 4 models on Bedrock deprecate ``temperature`` and 400 if it is sent.
 
-    **Auth is Bedrock API key (bearer token) only** — via ``api_key`` or the
-    ``AWS_BEARER_TOKEN_BEDROCK`` env var. It does **not** use ``ANTHROPIC_API_KEY``, and it does
-    not support AWS IAM/SigV4 credentials (that path needs the ``anthropic[bedrock]``/boto3
-    extra, which is intentionally not required). Region: ``aws_region``, or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
+    Auth, in order of precedence (it never uses ``ANTHROPIC_API_KEY``):
+
+    1. Bedrock API key (bearer token): ``api_key`` or the ``AWS_BEARER_TOKEN_BEDROCK`` env var.
+    2. AWS SigV4 with explicit credentials: ``aws_access_key_id`` / ``aws_secret_access_key`` /
+       ``aws_session_token``, or ``credentials_provider`` — a callable returning
+       :class:`AwsCredentials`, invoked before each request so refreshed credentials are picked up.
+    3. The default AWS credential chain (env, profile, IRSA).
+
+    SigV4 requires ``pip install harness-evals[bedrock]`` (``anthropic[bedrock]`` / boto3).
+    Region: ``aws_region``, or the ``AWS_REGION`` / ``AWS_DEFAULT_REGION`` env vars.
     """
 
     def __init__(
@@ -50,6 +68,10 @@ class BedrockAnthropicLLM(AnthropicLLM):
         top_p: float | None = None,
         top_k: int | None = None,
         max_retries: int | None = None,
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        aws_session_token: str | None = None,
+        credentials_provider: Callable[[], AwsCredentials] | None = None,
     ) -> None:
         try:
             import anthropic  # noqa: F811
@@ -62,21 +84,61 @@ class BedrockAnthropicLLM(AnthropicLLM):
         self.top_p = top_p
         self.top_k = top_k
 
-        # Bearer-only: require the Bedrock API key up front. This keeps auth to the bearer
-        # token (no AWS IAM/SigV4, which would need boto3) and fails fast with a clear message
-        # rather than deferring to a confusing call-time error.
         bearer = api_key or os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
-        if not bearer:
-            raise ValueError("No Bedrock API key: pass api_key= or set AWS_BEARER_TOKEN_BEDROCK")
+        if bool(aws_access_key_id) != bool(aws_secret_access_key):
+            raise ValueError("aws_access_key_id and aws_secret_access_key must be provided together")
+        explicit = (
+            AwsCredentials(aws_access_key_id, aws_secret_access_key, aws_session_token)
+            if aws_access_key_id and aws_secret_access_key
+            else None
+        )
+        if credentials_provider is not None and (explicit or api_key):
+            raise ValueError("credentials_provider is mutually exclusive with api_key and explicit AWS credentials")
+        if api_key and explicit:
+            raise ValueError("Pass either a Bedrock API key or AWS credentials, not both")
+
         region = aws_region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
-        client_kwargs: dict = {"api_key": bearer}
-        client_kwargs.update(_retry_kwargs(max_retries))
-        if region:
-            client_kwargs["aws_region"] = region
-        self._client = anthropic.AsyncAnthropicBedrock(**client_kwargs)
+        self._anthropic = anthropic
+        self._retry_kwargs = _retry_kwargs(max_retries)
+        self._region_kwarg = {"aws_region": region} if region else {}
+        self._credentials_provider = credentials_provider
+        self._active_credentials: AwsCredentials | None = None
+
+        if credentials_provider is None and explicit is None and bearer:
+            self._bedrock_client = anthropic.AsyncAnthropicBedrock(
+                api_key=bearer, **self._retry_kwargs, **self._region_kwarg
+            )
+        elif credentials_provider is not None:
+            self._bedrock_client = None
+        else:
+            self._bedrock_client = self._build_sigv4_client(explicit)
+            self._active_credentials = explicit
         # The Bedrock SDK resolves AWS_DEFAULT_REGION / boto config when aws_region is omitted.
-        client_region = getattr(self._client, "aws_region", None)
+        client = self._bedrock_client
+        client_region = getattr(client, "aws_region", None) if client is not None else None
         self.aws_region = region or (client_region if isinstance(client_region, str) and client_region else None)
+
+    def _build_sigv4_client(self, credentials: AwsCredentials | None) -> Any:
+        try:
+            import botocore  # noqa: F401
+        except ImportError as e:
+            raise ImportError("Bedrock IAM (SigV4) auth requires: pip install 'harness-evals[bedrock]'") from e
+        kwargs: dict[str, Any] = {**self._retry_kwargs, **self._region_kwarg}
+        if credentials is not None:
+            kwargs["aws_access_key"] = credentials.access_key_id
+            kwargs["aws_secret_key"] = credentials.secret_access_key
+            if credentials.session_token:
+                kwargs["aws_session_token"] = credentials.session_token
+        return self._anthropic.AsyncAnthropicBedrock(**kwargs)
+
+    @property
+    def _client(self) -> Any:  # type: ignore[override]
+        if self._credentials_provider is not None:
+            credentials = self._credentials_provider()
+            if credentials != self._active_credentials or self._bedrock_client is None:
+                self._bedrock_client = self._build_sigv4_client(credentials)
+                self._active_credentials = credentials
+        return self._bedrock_client
 
     async def generate_json(self, prompt: str, schema: dict, **kwargs: object) -> dict:
         instruction = (

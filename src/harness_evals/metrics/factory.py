@@ -64,6 +64,12 @@ except ImportError:
     BedrockOpenAILLM = None  # type: ignore[assignment,misc]
 
 try:
+    from harness_evals.llm.cloud import BearerTokenOpenAILLM, VertexAnthropicLLM, vertex_openai_base_url
+except ImportError:
+    BearerTokenOpenAILLM = None  # type: ignore[assignment,misc]
+    VertexAnthropicLLM = None  # type: ignore[assignment,misc]
+
+try:
     from harness_evals.llm.harness_gateway import HarnessGatewayOpenAIEmbedding, HarnessGatewayOpenAILLM
 except ImportError:
     HarnessGatewayOpenAILLM = None  # type: ignore[assignment,misc]
@@ -494,6 +500,78 @@ def _validate_constructor_options(
         raise TypeError(f"{metric_class.__name__} received unknown option(s): {', '.join(unknown)}")
 
 
+def _bedrock_sigv4_kwargs(metadata: dict[str, Any]) -> dict[str, Any]:
+    """AWS SigV4 credential kwargs for ``BedrockAnthropicLLM`` when ``metadata["aws_auth"] == "sigv4"``.
+
+    A ``aws_credentials_provider`` callable (re-read on every request) takes precedence over the
+    static ``aws_access_key_id`` / ``aws_secret_access_key`` / ``aws_session_token`` values.
+    """
+    if metadata.get("aws_auth") != "sigv4":
+        return {}
+    provider = metadata.get("aws_credentials_provider")
+    if provider is not None:
+        return {"credentials_provider": provider}
+    return {
+        "aws_access_key_id": metadata.get("aws_access_key_id"),
+        "aws_secret_access_key": metadata.get("aws_secret_access_key"),
+        "aws_session_token": metadata.get("aws_session_token"),
+    }
+
+
+def _access_token_kwargs(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Bearer-token source for access-token authentication: a refreshing callable wins over a fixed token."""
+    provider = metadata.get("access_token_provider")
+    if provider is not None:
+        return {"token_provider": provider}
+    return {"access_token": metadata.get("access_token")}
+
+
+def _build_access_token_llm(
+    metadata: dict[str, Any],
+    provider: str,
+    model: str,
+    base_url: str | None,
+    temperature: float | None,
+    token_kwargs: dict[str, Any],
+) -> Any | None:
+    """LLM for connectors that authenticate with a short-lived access token (Vertex AI, OAuth 2.0 gateways)."""
+    has_token = metadata.get("access_token") or metadata.get("access_token_provider") is not None
+    if provider == "anthropic" and metadata.get("vertex"):
+        if VertexAnthropicLLM is None:
+            raise ValueError("Vertex provider requires: pip install 'harness-evals[llm]'")
+        return VertexAnthropicLLM(
+            model=model,
+            project_id=metadata.get("project_id"),
+            region=metadata.get("region"),
+            temperature=temperature,
+            **_access_token_kwargs(metadata),
+            **token_kwargs,
+        )
+    if provider == "openai" and metadata.get("vertex"):
+        if BearerTokenOpenAILLM is None:
+            raise ValueError("Vertex provider requires: pip install 'harness-evals[llm]'")
+        return BearerTokenOpenAILLM(
+            model=model,
+            base_url=vertex_openai_base_url(metadata.get("project_id") or "", metadata.get("region") or ""),
+            json_via_prompt=True,
+            temperature=temperature,
+            **_access_token_kwargs(metadata),
+            **token_kwargs,
+        )
+    if provider == "openai" and has_token and base_url:
+        if BearerTokenOpenAILLM is None:
+            raise ValueError("OpenAI provider requires: pip install 'harness-evals[llm]'")
+        return BearerTokenOpenAILLM(
+            model=model,
+            base_url=base_url,
+            default_headers=metadata.get("default_headers"),
+            temperature=temperature,
+            **_access_token_kwargs(metadata),
+            **token_kwargs,
+        )
+    return None
+
+
 def build_llm_provider(config: dict[str, Any]) -> Any:
     """Instantiate the correct LLM provider from config metadata."""
     metadata = config.get("metadata", {})
@@ -513,6 +591,7 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
     token_kwargs: dict[str, Any] = {"max_tokens": max_tokens} if max_tokens is not None else {}
     token_kwargs.update(retry_kwargs)
 
+    sigv4 = metadata.get("aws_auth") == "sigv4"
     use_gateway = _uses_llm_gateway(metadata, provider)
     gateway_path = metadata.get("llm_gateway_path", "/llm-gw/v1")
 
@@ -549,14 +628,19 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
                 gateway_kwargs[key] = metadata[key]
         return HarnessGatewayOpenAILLM(**gateway_kwargs)
 
+    access_token_llm = _build_access_token_llm(metadata, provider, model, base_url, temperature, token_kwargs)
+    if access_token_llm is not None:
+        return access_token_llm
+
     if provider == "bedrock_anthropic":
         if BedrockAnthropicLLM is None:
             raise ValueError("Bedrock provider requires: pip install 'harness-evals[llm]'")
         return BedrockAnthropicLLM(
             model=model,
-            api_key=api_key,
+            api_key=None if sigv4 else api_key,
             aws_region=metadata.get("region"),
             temperature=temperature,
+            **_bedrock_sigv4_kwargs(metadata),
             **token_kwargs,
         )
 
@@ -576,9 +660,10 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
             raise ValueError("Bedrock provider requires: pip install 'harness-evals[llm]'")
         return BedrockAnthropicLLM(
             model=model,
-            api_key=api_key,
+            api_key=None if sigv4 else api_key,
             aws_region=metadata.get("region"),
             temperature=temperature,
+            **_bedrock_sigv4_kwargs(metadata),
             **token_kwargs,
         )
 
@@ -613,6 +698,10 @@ def build_llm_provider(config: dict[str, Any]) -> Any:
     }
     if base_url:
         kwargs["base_url"] = base_url
+    if metadata.get("default_headers"):
+        # Gateways authenticated by a custom header need no bearer key; the client only requires a non-empty one.
+        kwargs["default_headers"] = dict(metadata["default_headers"])
+        kwargs["api_key"] = kwargs["api_key"] or "unused"
     return OpenAILLM(**kwargs)
 
 

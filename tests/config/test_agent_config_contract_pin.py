@@ -13,7 +13,7 @@ from harness_evals.agent_config import agent_evaluation_configuration_pb2 as pb
 
 pytestmark = pytest.mark.unit
 
-CONTRACT_SHA256 = "f39f894c9e6dc0681474bee4420a7f0b40818d38cd0d8fba3cf5ef0c2fbdda08"
+CONTRACT_SHA256 = "27372f4fb2d2c3cb8ad95064feefce9bcc1acfb4b6985a3bb3208c79194e5840"
 
 
 def _normalized_descriptor() -> descriptor_pb2.FileDescriptorProto:

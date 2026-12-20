@@ -64,6 +64,7 @@ message AgentAuth {
   string type = 1;
   optional string connector_ref = 2 [json_name = "connectorRef"];
   google.protobuf.Struct config = 3;
+  optional AgentAuth transport = 4;
 }
 
 message ValueSource {

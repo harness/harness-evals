@@ -120,7 +120,7 @@ class ConversationalStreamingHttpTarget(StreamingHttpTarget, ConversationTarget)
         # Keep the (body, headers) call shape. Tests replace these methods and
         # still return the legacy (raw, content_type, latency, error) tuple.
         with request_trace(header_uses, header_secrets):
-            if self._async_client is not None or self.request_auth is not None:
+            if self._async_client is not None or self.request_auth is not None or self.tls_context is not None:
                 result = await self._execute_async(body, headers)
             else:
                 result = await asyncio.to_thread(self._execute_with_retries, body, headers)

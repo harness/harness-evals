@@ -160,6 +160,7 @@ class StreamingHttpTarget(BaseTarget):
     record_diagnostics: bool = False
 
     request_auth: RequestAuth | None = field(default=None, kw_only=True, repr=False)
+    tls_context: ssl.SSLContext | None = field(default=None, kw_only=True, repr=False)
     error_frame_fields: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
 
     _async_client: httpx.AsyncClient | None = field(default=None, init=False, repr=False)
@@ -168,7 +169,7 @@ class StreamingHttpTarget(BaseTarget):
     async def __aenter__(self) -> StreamingHttpTarget:
         if httpx is None:
             raise ImportError("httpx is required for async context manager usage: pip install harness-evals[harness]")
-        verify: bool | ssl.SSLContext = self.verify_tls
+        verify: bool | ssl.SSLContext = self.tls_context or self.verify_tls
         if not self.verify_tls:
             logger.warning("TLS verification disabled for %s — do not use in production", self.url)
             ctx = ssl.create_default_context()
@@ -178,6 +179,7 @@ class StreamingHttpTarget(BaseTarget):
         self._async_client = httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout_s),
             verify=verify,
+            trust_env=self.request_auth is None and self.tls_context is None,
         )
         return self
 
@@ -202,7 +204,7 @@ class StreamingHttpTarget(BaseTarget):
         )
         secrets = [*body_secrets, *header_secrets]
         with request_trace(header_uses, secrets):
-            if self._async_client is not None or self.request_auth is not None:
+            if self._async_client is not None or self.request_auth is not None or self.tls_context is not None:
                 call = await self._execute_async(body, headers)
             else:
                 logger.debug("StreamingHttpTarget used without context manager — falling back to sync thread pool")
@@ -299,7 +301,7 @@ class StreamingHttpTarget(BaseTarget):
         client = self._async_client
         header_uses, env_secrets = current_request_trace()
         exchange, headers = self._open_exchange(body, user_headers, header_uses, env_secrets)
-        if self.request_auth is not None:
+        if self.request_auth is not None or self.tls_context is not None:
             return await execute_authenticated(
                 client,
                 exchange,
@@ -309,6 +311,7 @@ class StreamingHttpTarget(BaseTarget):
                 backoff_s=self.backoff_s,
                 timeout_s=self.timeout_s,
                 verify_tls=self.verify_tls,
+                tls_context=self.tls_context,
             )
         assert client is not None
         last_error: str | None = None

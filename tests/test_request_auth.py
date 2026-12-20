@@ -1,4 +1,5 @@
 import json
+import ssl
 from contextlib import AsyncExitStack
 
 import httpx
@@ -81,6 +82,34 @@ async def test_authenticated_redirects_and_second_unauthorized_are_not_retried(s
         await target.ainvoke(Golden(input="hello"))
     assert calls == ["agent.example"] * (2 if status == 401 else 1)
     assert len(refreshes) == (1 if status == 401 else 0)
+
+
+@pytest.mark.parametrize("target_type", [HttpTarget, StreamingHttpTarget, ConversationalStreamingHttpTarget])
+@pytest.mark.parametrize("pooled", [False, True])
+async def test_tls_context_without_request_auth(target_type, pooled, monkeypatch):
+    context = ssl.create_default_context()
+
+    def respond(request):
+        assert request.url.scheme == "https"
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, json={"output": "ok"})
+
+    client = httpx.AsyncClient
+
+    def client_factory(**kwargs):
+        assert kwargs["verify"] is context
+        assert kwargs["trust_env"] is False
+        return client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
+    target = target_type("https://agent.example/", tls_context=context)
+    async with AsyncExitStack() as stack:
+        if pooled:
+            await stack.enter_async_context(target)
+        if isinstance(target, ConversationalStreamingHttpTarget):
+            assert (await target.agenerate([Message(role="user", content="hello")])).content == "ok"
+        else:
+            assert (await target.ainvoke(Golden(input="hello"))).output == "ok"
 
 
 async def test_stream_error_frame_fails_even_when_output_was_already_emitted(monkeypatch):

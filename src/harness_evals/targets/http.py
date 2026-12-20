@@ -20,7 +20,8 @@ from harness_evals.core.eval_case import EvalCase
 from harness_evals.core.golden import Golden
 from harness_evals.errors import TargetInvocationError
 from harness_evals.plugins import register_target
-from harness_evals.targets.auth import AuthConfig, NoAuth
+from harness_evals.targets.auth import AuthConfig, NoAuth, RequestAuth
+from harness_evals.targets.authenticated_http import execute_authenticated
 from harness_evals.targets.base import BaseTarget
 from harness_evals.targets.http_diagnostics import (
     CAPTURE_LIMIT,
@@ -42,6 +43,7 @@ from harness_evals.targets.http_diagnostics import (
     status_code_of,
 )
 from harness_evals.targets.templating import (
+    new_session_id,
     render_headers_with_provenance,
     render_request_body,
     render_request_body_with_provenance,
@@ -93,7 +95,9 @@ class HttpTarget(BaseTarget):
     strict_onboarding: bool = False
     record_diagnostics: bool = False
 
-    _async_client: object | None = field(default=None, init=False, repr=False)
+    request_auth: RequestAuth | None = field(default=None, kw_only=True, repr=False)
+
+    _async_client: httpx.AsyncClient | None = field(default=None, init=False, repr=False)
     last_diagnostic: HttpDiagnostic | None = field(default=None, init=False, repr=False)
 
     async def __aenter__(self) -> HttpTarget:
@@ -123,13 +127,18 @@ class HttpTarget(BaseTarget):
     async def ainvoke(self, golden: Golden) -> EvalCase:
         if not self.record_diagnostics:
             self.last_diagnostic = None
-        body_payload, body_secrets = render_request_body_with_provenance(self.body_template, golden)
+        session_id = new_session_id()
+        body_payload, body_secrets = render_request_body_with_provenance(
+            self.body_template, golden, session_id=session_id
+        )
         body = json.dumps(body_payload, ensure_ascii=False).encode("utf-8")
-        headers, header_uses, header_secrets = render_headers_with_provenance(self.headers, golden)
+        headers, header_uses, header_secrets = render_headers_with_provenance(
+            self.headers, golden, session_id=session_id
+        )
         secrets = [*body_secrets, *header_secrets]
 
         with request_trace(header_uses, secrets):
-            if self._async_client is not None:
+            if self._async_client is not None or self.request_auth is not None:
                 call = await self._execute_async(body, headers)
             else:
                 logger.debug("HttpTarget used without context manager — falling back to sync thread pool")
@@ -197,10 +206,23 @@ class HttpTarget(BaseTarget):
     async def _execute_async(self, body: bytes, user_headers: dict[str, str]) -> HttpCall:
         """Async HTTP call using httpx with connection pooling and retries."""
         client = self._async_client
-        assert client is not None
-
         header_uses, env_secrets = current_request_trace()
         exchange, headers = self._open_exchange(body, user_headers, header_uses, env_secrets, accept="application/json")
+        if self.request_auth is not None:
+            call = await execute_authenticated(
+                client,
+                exchange,
+                body,
+                self.request_auth,
+                retries=self.retries,
+                backoff_s=self.backoff_s,
+                timeout_s=self.timeout_s,
+                verify_tls=self.verify_tls,
+            )
+            if call.error is None:
+                call.body, call.error = _parse_success(call.exchange, str(call.body), call.content_type)
+            return call
+        assert client is not None
         last_error: str | None = None
         last_latency_ms = 0.0
         attempts = 1 + self.retries

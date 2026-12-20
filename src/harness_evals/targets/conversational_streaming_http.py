@@ -24,7 +24,7 @@ from harness_evals.targets.http_diagnostics import (
     request_trace,
 )
 from harness_evals.targets.streaming_http import StreamingHttpTarget, _decode, _detect_stream_error, _parse_sse
-from harness_evals.targets.templating import render_headers_with_provenance
+from harness_evals.targets.templating import new_session_id, render_headers_with_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ class _ConversationSession:
     conversation_id: str | None = None
     session_id: str | None = None
     context: dict[str, str] = field(default_factory=dict)
+    invocation_id: str = field(default_factory=new_session_id)
 
 
 @register_target("conversational_streaming_http")
@@ -112,12 +113,14 @@ class ConversationalStreamingHttpTarget(StreamingHttpTarget, ConversationTarget)
             input=self._last_user_content(messages),
             metadata=self._template_context(continuation, session=session),
         )
-        headers, header_uses, header_secrets = render_headers_with_provenance(self.headers, header_golden)
+        headers, header_uses, header_secrets = render_headers_with_provenance(
+            self.headers, header_golden, session_id=session.invocation_id
+        )
 
         # Keep the (body, headers) call shape. Tests replace these methods and
         # still return the legacy (raw, content_type, latency, error) tuple.
         with request_trace(header_uses, header_secrets):
-            if self._async_client is not None:
+            if self._async_client is not None or self.request_auth is not None:
                 result = await self._execute_async(body, headers)
             else:
                 result = await asyncio.to_thread(self._execute_with_retries, body, headers)
@@ -130,6 +133,7 @@ class ConversationalStreamingHttpTarget(StreamingHttpTarget, ConversationTarget)
                 diagnostic=publish_diagnostic(self, call.exchange, None),
             )
 
+        self._check_stream_error_frame(call)
         try:
             output, kwargs, metadata_extra, _extract_source, matched = self._process_response(
                 call.body,
@@ -255,6 +259,7 @@ class ConversationalStreamingHttpTarget(StreamingHttpTarget, ConversationTarget)
             "system_event": human_input,
             "elicitation_response": human_input,
             **active.context,
+            "session.id": active.invocation_id,
         }
         return context
 

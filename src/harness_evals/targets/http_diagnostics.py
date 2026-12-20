@@ -22,13 +22,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from harness_evals.env import resolve_env_value
 from harness_evals.targets.auth import ApiKeyAuth, AuthConfig, BasicAuth, BearerAuth
 from harness_evals.targets.templating import PlaceholderUse
 from harness_evals.utils.path import extract_path
+
+if TYPE_CHECKING:
+    import httpx
+
+    from harness_evals.targets.auth import RequestAuth
 
 # Retained for display after redaction. Capture is larger so a secret that
 # straddles the display cut is still replaced before the tail is dropped.
@@ -52,6 +57,10 @@ _REQUEST_STATUSES = frozenset({400, 405, 409, 415, 422})
 _CREDENTIAL_HEADER_NAMES = frozenset(
     {
         "authorization",
+        "x-serverless-authorization",
+        "x-amz-security-token",
+        "x-amz-date",
+        "x-amz-content-sha256",
         "proxy-authorization",
         "proxy-authenticate",
         "cookie",
@@ -461,6 +470,32 @@ def build_exchange(
     )
 
 
+def record_request_auth(
+    exchange: HttpExchange,
+    request: httpx.Request,
+    unsigned_url: httpx.URL,
+    unsigned_headers: dict[str, str],
+    auth: RequestAuth,
+) -> None:
+    old = {header.name.lower(): header for header in exchange.headers}
+    secrets = auth.secret_values()
+    headers = []
+    for name, value in request.headers.items():
+        if unsigned_headers.get(name) != value:
+            secrets.append(value)
+            scheme, _, credential = value.partition(" ")
+            if scheme.lower() in {"bearer", "basic"}:
+                secrets.append(credential)
+            headers.append(HeaderDiagnostic(name, REDACTED, (HeaderProvenance(kind=f"auth:{auth.kind}"),), True))
+        elif name in old:
+            headers.append(old[name])
+    unsigned_query = set(unsigned_url.params.multi_items())
+    secrets.extend(value for pair in request.url.params.multi_items() if pair not in unsigned_query for value in pair)
+    exchange.secrets = _dedupe([*exchange.secrets, *secrets])
+    exchange.url = str(request.url)
+    exchange.headers = headers
+
+
 def build_http_diagnostic(exchange: HttpExchange, extracted: object) -> HttpDiagnostic:
     """Copy the exchange into a redacted public record."""
     secrets = exchange.secrets
@@ -638,6 +673,8 @@ def _redact_json(value: Any, secrets: list[str]) -> Any:
 
 
 def _redact_request_header(header: HeaderDiagnostic, secrets: list[str]) -> HeaderDiagnostic:
+    if header.redacted:
+        return header
     value, redacted = _redact_header_value(header.name, header.value, secrets)
     env_sourced = any(item.kind == "env" for item in header.provenance)
     if env_sourced and value != header.value:

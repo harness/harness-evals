@@ -55,6 +55,23 @@ def test_load_yaml_allows_large_documents_and_aliases():
     assert len(raw["large"]) == 256 * 1024 + 1
 
 
+def test_decode_preserves_target_auth_binding_per_environment():
+    raw = {
+        "agent": {
+            "environments": {
+                "aws": {"auth": {"type": "aws_sigv4", "connectorRef": "account.aws"}},
+                "gcp": {
+                    "auth": {"type": "gcp_id_token", "connectorRef": "org.gcp", "config": {"header": "Authorization"}}
+                },
+                "local": {"url": {"value": "https://agent.example/"}},
+            }
+        }
+    }
+    decoded = decode_agent_configuration(raw)
+    assert json_format.MessageToDict(decoded) == raw
+    assert not decoded.agent.environments["local"].HasField("auth")
+
+
 def test_decode_preserves_presence_shorthand_and_input():
     raw = {
         "apiVersion": "example/v1alpha1",

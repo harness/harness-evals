@@ -27,6 +27,7 @@ import os
 import re
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from harness_evals.core.golden import Golden
 
@@ -63,7 +64,13 @@ def render_request_body(body_template: dict | None, golden: Golden) -> dict:
     return rendered
 
 
-def render_request_body_with_provenance(body_template: dict | None, golden: Golden) -> tuple[dict, list[str]]:
+def new_session_id() -> str:
+    return f"he-{uuid4().hex}"
+
+
+def render_request_body_with_provenance(
+    body_template: dict | None, golden: Golden, *, session_id: str | None = None
+) -> tuple[dict, list[str]]:
     """Render a body and return environment values that were substituted into it.
 
     The secret list contains the resolved ``{{env.*}}`` strings in encounter
@@ -74,7 +81,7 @@ def render_request_body_with_provenance(body_template: dict | None, golden: Gold
     if body_template is None:
         return {"input": golden.input}, []
     secrets: list[str] = []
-    rendered = _render(body_template, _context(golden), secrets)
+    rendered = _render(body_template, _context(golden, session_id), secrets)
     # A body_template is always a dict, so rendering yields a dict.
     return rendered, secrets  # type: ignore[return-value]
 
@@ -92,7 +99,7 @@ def render_headers(headers: dict[str, str], golden: Golden) -> dict[str, str]:
 
 
 def render_headers_with_provenance(
-    headers: dict[str, str], golden: Golden
+    headers: dict[str, str], golden: Golden, *, session_id: str | None = None
 ) -> tuple[dict[str, str], dict[str, tuple[PlaceholderUse, ...]], list[str]]:
     """Render header values and record which placeholders produced them.
 
@@ -103,7 +110,7 @@ def render_headers_with_provenance(
     """
     if not headers:
         return {}, {}, []
-    context = _context(golden)
+    context = _context(golden, session_id)
     secrets: list[str] = []
     rendered: dict[str, str] = {}
     uses: dict[str, tuple[PlaceholderUse, ...]] = {}
@@ -117,8 +124,11 @@ def render_headers_with_provenance(
     return rendered, uses, secrets
 
 
-def _context(golden: Golden) -> dict[str, Any]:
-    return {"input": golden.input, "metadata": golden.metadata or {}}
+def _context(golden: Golden, session_id: str | None) -> dict[str, Any]:
+    context = {"input": golden.input, "metadata": golden.metadata or {}}
+    if session_id is not None:
+        context["session"] = {"id": session_id}
+    return context
 
 
 def _render(node: Any, context: dict[str, Any], secrets: list[str] | None = None) -> Any:

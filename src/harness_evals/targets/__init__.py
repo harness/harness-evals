@@ -1,6 +1,14 @@
 """Targets — the system under test abstraction for harness-evals."""
 
-from harness_evals.targets.auth import ApiKeyAuth, AuthConfig, BasicAuth, BearerAuth, NoAuth
+from harness_evals.targets.auth import (
+    ApiKeyAuth,
+    AuthConfig,
+    BasicAuth,
+    BearerAuth,
+    HttpxAuthAdapter,
+    NoAuth,
+    RequestAuth,
+)
 from harness_evals.targets.base import BaseTarget, ConversationTarget
 from harness_evals.targets.conversational_streaming_http import ConversationalStreamingHttpTarget
 from harness_evals.targets.http import HttpTarget
@@ -25,6 +33,8 @@ __all__ = [
     "StreamingHttpTarget",
     "ConversationalStreamingHttpTarget",
     "AuthConfig",
+    "RequestAuth",
+    "HttpxAuthAdapter",
     "NoAuth",
     "BearerAuth",
     "ApiKeyAuth",

@@ -27,6 +27,7 @@ message Agent {
   // with the live fields (request, response, environments, conversation);
   // consumers enforce this.
   optional PrecomputedAgent precomputed = 10;
+  optional HarnessServiceBinding harness = 11;
 }
 
 message AgentRequest {
@@ -57,6 +58,15 @@ message AgentConversation {
 message AgentEnvironment {
   ValueSource url = 1;
   map<string, ValueSource> headers = 2;
+  optional HarnessEnvironmentBinding harness = 3;
+}
+
+message HarnessServiceBinding {
+  string service_ref = 1 [json_name = "serviceRef"];
+}
+
+message HarnessEnvironmentBinding {
+  string environment_ref = 1 [json_name = "environmentRef"];
 }
 
 message ValueSource {

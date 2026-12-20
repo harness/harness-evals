@@ -10,6 +10,7 @@ import copy
 import json
 import math
 import posixpath
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -224,9 +225,32 @@ def _decode(raw: dict[str, Any], message: Message, *, normalize_enums: bool = Fa
     raise AgentConfigError("Invalid value in configuration") from None
 
 
+_HARNESS_REF = re.compile(r"(?:(?:account|org)\.)?[A-Za-z_][A-Za-z0-9_$-]{0,127}")
+
+
+def validate_harness_bindings(agent: pb.Agent) -> None:
+    if agent.HasField("harness") and not _HARNESS_REF.fullmatch(agent.harness.service_ref):
+        raise AgentConfigError("Invalid scoped Harness identifier", path="agent.harness.serviceRef")
+    seen: set[str] = set()
+    for environment in agent.environments.values():
+        if not environment.HasField("harness"):
+            continue
+        path = "agent.environments[].harness.environmentRef"
+        ref = environment.harness.environment_ref
+        if not _HARNESS_REF.fullmatch(ref):
+            raise AgentConfigError("Invalid scoped Harness identifier", path=path)
+        if ref in seen:
+            raise AgentConfigError("Harness environment is already mapped on this agent", path=path)
+        if agent.HasField("precomputed"):
+            raise AgentConfigError("Precomputed agents cannot map Harness environments", path=path)
+        seen.add(ref)
+
+
 def decode_agent_configuration(raw: dict[str, Any]) -> pb.AgentEvaluationConfiguration:
     """Decode fields only; callers must separately validate the requested mode."""
-    return _decode(raw, pb.AgentEvaluationConfiguration(), normalize_enums=True)
+    config = _decode(raw, pb.AgentEvaluationConfiguration(), normalize_enums=True)
+    validate_harness_bindings(config.agent)
+    return config
 
 
 def decode_metric_set(raw: dict[str, Any]) -> pb.MetricSet:

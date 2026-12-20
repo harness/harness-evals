@@ -582,3 +582,27 @@ def test_local_references_stay_within_root_and_follow_declaring_file(tmp_path):
         assert caught.value.code == "invalid_reference"
         assert caught.value.path == "evals[0].metricSets[0]"
         assert ref not in str(caught.value)
+
+
+def test_harness_binding_round_trip():
+    agent = {
+        "harness": {"serviceRef": "account.SupportAgent"},
+        "environments": {"staging": {"harness": {"environmentRef": "org.Staging"}}},
+    }
+    cfg = decode_agent_configuration({"agent": agent})
+    assert json_format.MessageToDict(cfg.agent) == agent
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        {"harness": {}},
+        {"harness": {"serviceRef": "other.Service"}},
+        {"environments": {"test": {"harness": {}}}},
+        {"environments": {name: {"harness": {"environmentRef": "Prod"}} for name in ("one", "two")}},
+        {"precomputed": {}, "environments": {"test": {"harness": {"environmentRef": "Prod"}}}},
+    ],
+)
+def test_invalid_harness_binding(agent):
+    with pytest.raises(AgentConfigError, match=r"agent\..*harness\."):
+        decode_agent_configuration({"agent": agent})

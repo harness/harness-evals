@@ -55,6 +55,8 @@ alone; `--all-extras` can mask missing individual-extra lock markers. After Poet
 changes optional dependencies, re-lock and verify the `cost` and `all` markers.
 Verify LiteLLM-based cost estimation on each version and the missing-LiteLLM
 fallback independently. The `dev` dependencies are a Poetry group, not a pip extra.
+When changing protobuf constraints, test a separate `[all]` install with protobuf
+7. Keep the code generator on protobuf 6 so its bindings still load on the minimum runtime.
 
 ```bash
 poetry sync --only main -E all  # Use a disposable virtualenv: removes other packages.
@@ -675,7 +677,7 @@ class SafetyMetric(BaseMetric):
 
 ## Dependencies
 
-**Core**: `deepdiff>=7.0`, `jsonschema>=4.0`, `jsonpath-ng>=1.6`, `pyyaml>=6.0`
+**Core**: `deepdiff>=7.0`, `jsonschema>=4.0`, `jsonpath-ng>=1.6`, `pyyaml>=6.0`, `protobuf>=6.31.1,<8`
 **LLM**: `openai>=1.40`, `anthropic>=0.60` — optional `[llm]`
 **OTLP**: `opentelemetry-sdk>=1.20`, `opentelemetry-exporter-otlp-proto-grpc>=1.20`, `opentelemetry-exporter-otlp-proto-http>=1.20` — optional `[otlp]`
 **Similarity**: BLEU is dependency-free and included in the core install; `[similarity]` remains a compatibility no-op

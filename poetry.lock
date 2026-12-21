@@ -3947,4 +3947,4 @@ similarity = []
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4"
-content-hash = "a9112407aa8f9e20539a24b769677fbf1245e65f2893fc203bbb5795c46c7dd4"
+content-hash = "619b6a178f3aaa38a5b9a448f7a9827b9743540ed4fbec61f3d1b819366586eb"

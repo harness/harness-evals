@@ -5,6 +5,12 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.1]
+
+### Fixed
+
+- Support protobuf 7 at runtime without dropping support for protobuf 6.31.1 and later 6.x releases.
+
 ## [0.33.0]
 
 ### Added

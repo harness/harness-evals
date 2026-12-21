@@ -1,10 +1,12 @@
-"""Regression tests for security-sensitive package constraints."""
+"""Regression tests for package dependency constraints."""
 
 import re
 from pathlib import Path
 
+import pytest
 import tomllib
 from packaging.markers import Marker
+from packaging.specifiers import SpecifierSet
 
 ROOT = Path(__file__).resolve().parents[1]
 CERTIFI_FLOOR = (2026, 10, 19)
@@ -27,6 +29,20 @@ def test_certifi_constraint_and_lock_meet_security_floor() -> None:
     )
     assert match is not None
     assert _version_tuple(match.group(1)) >= CERTIFI_FLOOR
+
+
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [("6.31.1", True), ("7.34.0", True), ("7.37.1", True), ("6.31.0", False), ("8.0.0", False)],
+)
+def test_protobuf_runtime_constraint(version: str, supported: bool) -> None:
+    with (ROOT / "pyproject.toml").open("rb") as project_file:
+        dependencies = tomllib.load(project_file)["tool"]["poetry"]["dependencies"]
+
+    constraint = SpecifierSet(dependencies["protobuf"])
+    if (version in constraint) != supported:
+        expected = "allow" if supported else "reject"
+        pytest.fail(f"Expected protobuf constraint {constraint} to {expected} {version}")
 
 
 def test_cost_and_all_extras_include_litellm_dependencies() -> None:

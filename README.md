@@ -6,8 +6,9 @@ Every metric produces a normalized `Score` (0.0–1.0). Pass/fail is determined 
 
 ## Install
 
-Requires Python 3.11 or newer. The `cost` and `all` extras install LiteLLM on
-Python 3.11–3.15. On Python 3.16 or newer, provider-reported costs remain
+Requires Python 3.11 or newer. The core install supports `protobuf>=6.31.1,<8`;
+optional dependencies may narrow that range. The `cost` and `all` extras install
+LiteLLM on Python 3.11–3.15. On Python 3.16 or newer, provider-reported costs remain
 available, but LiteLLM-based cost estimation requires a separate installation.
 
 ```bash

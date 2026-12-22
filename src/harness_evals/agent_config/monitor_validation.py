@@ -39,6 +39,7 @@ def _fail(code: str, path: str, *, reason: str | None = None) -> None:
     raise MonitorValidationError(code, path, reason=reason)
 
 
+_AGENT_CONFIG_API_VERSION = "harness.ai.evals.config/v1alpha1"
 _FIELDS = frozenset({"service_name", "name", "status_code", "span_type", "agent_name", "model", "tool_name"})
 _ATTRIBUTE = re.compile(r"[A-Za-z0-9_.:-]+\Z")
 _AMOUNT = re.compile(r"[0-9]+(?:\.[0-9]{1,9})?\Z")
@@ -305,7 +306,7 @@ def validate_selected_monitor_configuration(
         _fail("invalid_repository_path", "agentPath")
     if not isinstance(metric_sets, dict):
         _fail("invalid_dependencies", _METRIC_SETS)
-    if config.api_version != "ai.harness.io/v1alpha1":
+    if config.api_version != _AGENT_CONFIG_API_VERSION:
         _fail("unsupported_api_version", "apiVersion")
     if config.kind != "AgentEvaluationConfiguration":
         _fail("invalid_agent_kind", "kind")

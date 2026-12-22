@@ -287,7 +287,7 @@ def test_tool_call_aliases_and_invalid_calls_through_trace_cli(
     source: Path, capsys: pytest.CaptureFixture[str], call: dict, expected_exit: int
 ) -> None:
     agent = {
-        "apiVersion": "ai.harness.io/v1alpha1",
+        "apiVersion": "harness.ai.evals.config/v1alpha1",
         "kind": "AgentEvaluationConfiguration",
         "agent": {"identifier": "agent", "name": "Agent"},
         "evals": [

@@ -66,7 +66,7 @@ def setup_files(tmp_path, metrics, *, overrides=None, capture=None):
     if overrides:
         ev.update(overrides)
     config = {
-        "apiVersion": "ai.harness.io/v1alpha1",
+        "apiVersion": "harness.ai.evals.config/v1alpha1",
         "kind": "AgentEvaluationConfiguration",
         "agent": {"identifier": "agent", "name": "Agent"},
         "evals": [ev],

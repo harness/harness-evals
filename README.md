@@ -73,7 +73,8 @@ readiness, or run evaluations. The existing standalone evaluation format is unch
 `resolve_monitor_metrics()` resolves selected metric sets and monitor overrides without
 I/O. `validate_selected_monitor_configuration()` checks selected monitor rules using
 caller-supplied metric sets; it does not validate test mode, metric admission, or
-scoring evidence. These inputs are not admitted or executable metrics.
+scoring evidence. These inputs are not admitted or executable metrics. Local test
+and monitor preview require `apiVersion: harness.ai.evals.config/v1alpha1`.
 Applications must use one generated version of this protobuf schema per process;
 loading a different descriptor with the same name will conflict. Group selectors may
 reference payload attributes; selected values can be persisted in hosted results. Avoid

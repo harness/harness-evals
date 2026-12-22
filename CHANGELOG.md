@@ -5,6 +5,14 @@ All notable changes to harness-evals will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.2]
+
+### Changed
+
+- Restore `harness.ai.evals.config/v1alpha1` as the only API version accepted by
+  local test and monitor trace preview. Update `apiVersion` on files that used
+  `ai.harness.io/v1alpha1` before previewing them.
+
 ## [0.33.1]
 
 ### Fixed

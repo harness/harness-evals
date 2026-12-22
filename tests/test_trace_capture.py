@@ -598,7 +598,7 @@ def test_synthetic_instrumented_app_capture_and_score(tmp_path, capsys, transpor
                 process.wait(timeout=10)
 
     config = {
-        "apiVersion": "ai.harness.io/v1alpha1",
+        "apiVersion": "harness.ai.evals.config/v1alpha1",
         "kind": "AgentEvaluationConfiguration",
         "agent": {"identifier": "synthetic", "name": "Synthetic"},
         "evals": [

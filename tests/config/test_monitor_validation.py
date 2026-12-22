@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 
 def _config():
     return {
-        "apiVersion": "ai.harness.io/v1alpha1",
+        "apiVersion": "harness.ai.evals.config/v1alpha1",
         "kind": "AgentEvaluationConfiguration",
         "agent": {"identifier": "agent", "name": "Agent"},
         "evals": [

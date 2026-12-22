@@ -119,7 +119,7 @@ def test_package_root_does_not_eagerly_register_agent_descriptor():
 
 def test_existing_monitor_wire_contract():
     raw = {
-        "apiVersion": "ai.harness.io/v1alpha1",
+        "apiVersion": "harness.ai.evals.config/v1alpha1",
         "kind": "AgentEvaluationConfiguration",
         "agent": {"identifier": "sample", "name": "Sample"},
         "evals": [
@@ -137,7 +137,8 @@ def test_existing_monitor_wire_contract():
         ],
     }
     expected = bytes.fromhex(
-        "0a1661692e6861726e6573732e696f2f7631616c70686131121c4167656e744576616c756174696f6e"
+        "0a206861726e6573732e61692e6576616c732e636f6e6669672f7631616c70686131"
+        "121c4167656e744576616c756174696f6e"
         "436f6e66696775726174696f6e1a100a0673616d706c65120653616d706c65224b0a077175616c6974"
         "7912075175616c697479320c6d6574726963732e79616d6c5229080111000000000000000020002a1a"
         "0a180a0c736572766963655f6e616d6510011a0673616d706c65"
@@ -598,7 +599,9 @@ def test_harness_binding_round_trip():
     [
         {"harness": {}},
         {"harness": {"serviceRef": "other.Service"}},
+        {"harness": {"serviceRef": "account.my-agent"}},
         {"environments": {"test": {"harness": {}}}},
+        {"environments": {"test": {"harness": {"environmentRef": "org.my-env"}}}},
         {"environments": {name: {"harness": {"environmentRef": "Prod"}} for name in ("one", "two")}},
         {"precomputed": {}, "environments": {"test": {"harness": {"environmentRef": "Prod"}}}},
     ],

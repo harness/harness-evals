@@ -59,7 +59,12 @@ from harness_evals.agent_config._dataset_evidence import (
 from harness_evals.agent_config._mapping_file import _jsonpath_values, map_trace_from_file
 from harness_evals.agent_config._mapping_file import _MappingFailure as _MappingFileFailure
 from harness_evals.agent_config._trace_mapping import map_selected_trace_fields
-from harness_evals.agent_config.monitor_validation import MonitorValidationError, _check_known_fields, _selected_input
+from harness_evals.agent_config.monitor_validation import (
+    _AGENT_CONFIG_API_VERSION,
+    MonitorValidationError,
+    _check_known_fields,
+    _selected_input,
+)
 from harness_evals.agent_config.test_metric_resolution import resolve_test_metrics
 from harness_evals.applicability import applicability_for_inputs
 from harness_evals.catalog import _build_registry
@@ -265,7 +270,7 @@ def _load_test(
         config = decode_agent_configuration(data)
         chosen = config.evals[0]
         if (
-            config.api_version != "ai.harness.io/v1alpha1"
+            config.api_version != _AGENT_CONFIG_API_VERSION
             or config.kind != "AgentEvaluationConfiguration"
             or not config.HasField("agent")
             or not config.agent.identifier

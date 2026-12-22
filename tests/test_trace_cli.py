@@ -117,7 +117,11 @@ def test_mapping_invalid_span_arguments_are_redacted(flag, value, capsys):
     assert "private-invalid" not in stdout + stderr
 
 
-def test_compare_modes_text_and_json_output(tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("api_version", "supported"),
+    [("harness.ai.evals.config/v1alpha1", True), ("private-version", False)],
+)
+def test_compare_modes_text_and_json_output(tmp_path, capsys, api_version, supported):
     agent = tmp_path / "agent.json"
     metrics = tmp_path / "metrics.json"
     metrics.write_text(
@@ -139,7 +143,7 @@ def test_compare_modes_text_and_json_output(tmp_path, capsys):
     agent.write_text(
         json.dumps(
             {
-                "apiVersion": "ai.harness.io/v1alpha1",
+                "apiVersion": api_version,
                 "kind": "AgentEvaluationConfiguration",
                 "agent": {"identifier": "agent", "name": "Agent"},
                 "evals": [
@@ -157,6 +161,14 @@ def test_compare_modes_text_and_json_output(tmp_path, capsys):
             }
         )
     )
+    if not supported:
+        for mode in ("test", "monitor"):
+            assert main(["trace", "validate", "--eval", str(agent), "--mode", mode, "--format", "json"]) == 2
+            out, err = capsys.readouterr()
+            assert json.loads(out)["error"]["code"] == "invalid_input"
+            assert api_version not in out + err
+        return
+
     command = ["trace", "validate", "--eval", str(agent), "--mode", "monitor", "--compare-modes"]
     assert main(command) == 0
     out, err = capsys.readouterr()

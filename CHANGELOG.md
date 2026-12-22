@@ -11,6 +11,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Agent configurations can declare a scoped Harness service and link each named agent environment to a Harness environment.
 
+## [0.33.2]
+
+### Changed
+
+- Local test and monitor trace previews require `harness.ai.evals.config/v1alpha1`.
+
+## [0.33.1]
+
+### Fixed
+
+- Support protobuf 7 at runtime without dropping support for protobuf 6.31.1 and later 6.x releases.
+
 ## [0.33.0]
 
 ### Added

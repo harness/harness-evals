@@ -6,8 +6,9 @@ Every metric produces a normalized `Score` (0.0–1.0). Pass/fail is determined 
 
 ## Install
 
-Requires Python 3.11 or newer. The `cost` and `all` extras install LiteLLM on
-Python 3.11–3.15. On Python 3.16 or newer, provider-reported costs remain
+Requires Python 3.11 or newer. The core install supports `protobuf>=6.31.1,<8`;
+optional dependencies may narrow that range. The `cost` and `all` extras install
+LiteLLM on Python 3.11–3.15. On Python 3.16 or newer, provider-reported costs remain
 available, but LiteLLM-based cost estimation requires a separate installation.
 
 ```bash
@@ -72,7 +73,8 @@ readiness, or run evaluations. The existing standalone evaluation format is unch
 `resolve_monitor_metrics()` resolves selected metric sets and monitor overrides without
 I/O. `validate_selected_monitor_configuration()` checks selected monitor rules using
 caller-supplied metric sets; it does not validate test mode, metric admission, or
-scoring evidence. These inputs are not admitted or executable metrics.
+scoring evidence. These inputs are not admitted or executable metrics. Local test
+and monitor preview require `apiVersion: harness.ai.evals.config/v1alpha1`.
 Applications must use one generated version of this protobuf schema per process;
 loading a different descriptor with the same name will conflict. Group selectors may
 reference payload attributes; selected values can be persisted in hosted results. Avoid

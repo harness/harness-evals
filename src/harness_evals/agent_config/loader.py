@@ -225,7 +225,7 @@ def _decode(raw: dict[str, Any], message: Message, *, normalize_enums: bool = Fa
     raise AgentConfigError("Invalid value in configuration") from None
 
 
-_HARNESS_REF = re.compile(r"(?:(?:account|org)\.)?[A-Za-z_][A-Za-z0-9_$-]{0,127}")
+_HARNESS_REF = re.compile(r"(?:(?:account|org)\.)?[A-Za-z_][A-Za-z0-9_$]{0,127}")
 
 
 def validate_harness_bindings(agent: pb.Agent) -> None:
@@ -247,7 +247,7 @@ def validate_harness_bindings(agent: pb.Agent) -> None:
 
 
 def decode_agent_configuration(raw: dict[str, Any]) -> pb.AgentEvaluationConfiguration:
-    """Decode fields only; callers must separately validate the requested mode."""
+    """Decode fields and validate Harness bindings; callers must still validate the requested mode."""
     config = _decode(raw, pb.AgentEvaluationConfiguration(), normalize_enums=True)
     validate_harness_bindings(config.agent)
     return config

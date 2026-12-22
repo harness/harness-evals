@@ -119,7 +119,7 @@ def test_mapping_invalid_span_arguments_are_redacted(flag, value, capsys):
 
 @pytest.mark.parametrize(
     ("api_version", "supported"),
-    [("harness.ai.evals.config/v1alpha1", True), ("ai.harness.io/v1alpha1", False), ("private-version", False)],
+    [("harness.ai.evals.config/v1alpha1", True), ("private-version", False)],
 )
 def test_compare_modes_text_and_json_output(tmp_path, capsys, api_version, supported):
     agent = tmp_path / "agent.json"

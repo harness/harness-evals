@@ -9,9 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Restore `harness.ai.evals.config/v1alpha1` as the only API version accepted by
-  local test and monitor trace preview. Update `apiVersion` on files that used
-  `ai.harness.io/v1alpha1` before previewing them.
+- Local test and monitor trace previews require `harness.ai.evals.config/v1alpha1`.
 
 ## [0.33.1]
 
